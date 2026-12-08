@@ -10,13 +10,13 @@
     <meta name="apple-mobile-web-app-title" content="ももコ">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&family=Cormorant+Garamond:ital,wght@1,500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
     <!-- Firebase SDK -->
     <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-    import { getFirestore, collection, getDocs, addDoc, setDoc, deleteDoc, doc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+    import { getFirestore, collection, getDocs, getDoc, addDoc, setDoc, deleteDoc, doc, onSnapshot, serverTimestamp, query, where } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
     import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
     const firebaseConfig = {
@@ -36,7 +36,7 @@
     // 把 db/auth 掛到 window 讓主程式可以用
     window._db = db;
     window._auth = auth;
-    window._firebase = { collection, getDocs, addDoc, setDoc, deleteDoc, doc, onSnapshot, signInWithEmailAndPassword, signOut, onAuthStateChanged };
+    window._firebase = { collection, getDocs, getDoc, addDoc, setDoc, deleteDoc, doc, onSnapshot, serverTimestamp, query, where, signInWithEmailAndPassword, signOut, onAuthStateChanged };
 
     // 即時監聽商品和注意事項變動
     onSnapshot(collection(db, "products"), (snapshot) => {
@@ -50,25 +50,73 @@
         if (typeof renderNotices === 'function') renderNotices();
     });
 
-    // 監聽登入狀態
-    onAuthStateChanged(auth, (user) => {
+    // 即時監聽首頁輪播照片（存在 momoko_settings/home_carousel，所有訪客看到同一組）
+    onSnapshot(doc(db, "momoko_settings", "home_carousel"), (snap) => {
+        const data = snap.exists() ? snap.data() : null;
+        window._carouselImgs = (data && Array.isArray(data.imgs)) ? data.imgs : null;
+        if (typeof renderCarousel === 'function') renderCarousel();
+    }, (err) => console.warn('輪播設定讀取失敗：', err));
+
+    // 即時監聽首頁「本期新品」清單（管理員挑選的商品 ID，依序排列）
+    onSnapshot(doc(db, "momoko_settings", "home_new_arrivals"), (snap) => {
+        window._newArrivalIds = (snap.exists() && Array.isArray(snap.data().ids)) ? snap.data().ids : null;
+        if (typeof renderNewArrivals === 'function') renderNewArrivals();
+    }, (err) => console.warn('本期新品讀取失敗：', err));
+
+    // 即時監聽運費設定
+    onSnapshot(doc(db, "momoko_settings", "site_shipping"), (snap) => {
+        window._shipping = snap.exists() ? snap.data() : null;
+        if (typeof renderCart === 'function' && document.getElementById('cart-body')) renderCart();
+    }, (err) => console.warn('運費設定讀取失敗：', err));
+
+    // 即時監聽跑馬燈內容
+    onSnapshot(doc(db, "momoko_settings", "site_marquee"), (snap) => {
+        window._marquee = snap.exists() ? snap.data() : null;
+        if (typeof renderMarquee === 'function') renderMarquee();
+    }, (err) => console.warn('跑馬燈讀取失敗：', err));
+
+    // 監聽登入狀態（與代購系統共用會員：帳號 = 會員編號@momoko.com）
+    onAuthStateChanged(auth, async (user) => {
         window._currentUser = user;
-        if (typeof window._onAuthReady === 'function') window._onAuthReady(user);
+        let member = null;
+        if (user && user.email) {
+            const memberId = user.email.split('@')[0].toUpperCase();
+            member = { uid: user.uid, memberId };
+            try {
+                const snap = await getDoc(doc(db, 'members', memberId));
+                if (snap.exists()) member = { ...member, ...snap.data(), memberId };
+            } catch (e) { console.warn('會員資料讀取失敗：', e); }
+        }
+        window._currentMember = member;
+        if (typeof window._onAuthReady === 'function') window._onAuthReady(user, member);
     });
     </script>
     <style>
-        :root { --bg: #fdf9f6; --text-dark: #3e2723; --line: #f2f2f2; --accent: #8d6e63; --danger: #d32f2f; }
+        /* ── 色彩基調：白底極簡＋小熊貓紅棕 ── */
+        :root {
+            --bg: #ffffff;          /* 背景 純白 */
+            --text: #2b2b2b;        /* 文字 近黑 */
+            --text-dark: #2b2b2b;
+            --muted: #8a8a8a;       /* 次要文字 */
+            --accent: #9a3b12;      /* 主色 小熊貓紅棕 */
+            --accent-soft: #f3e6d3; /* 輔色 淺奶茶 */
+            --line: #eeeeee;        /* 分隔線 */
+            --img-bg: #f6f4f1;      /* 圖片底色 */
+            --danger: #d32f2f;
+            --bar-h: 30px;          /* 跑馬燈高度（沒有跑馬燈時會設為 0） */
+        }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: 'Noto Sans TC', sans-serif; background-color: var(--bg); color: var(--text-dark); letter-spacing: 0.05em; line-height: 1.6; }
+        body { font-family: 'Noto Sans TC', sans-serif; background-color: var(--bg); color: var(--text); letter-spacing: 0.05em; line-height: 1.6; }
 
         /* 導覽列 */
-        .top-navbar { position: fixed; top: 0; left: 0; width: 100%; height: 70px; background: #f5f0eb; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; z-index: 1001; border-bottom: 1px solid #e8e0d8; }
+        .top-navbar { position: fixed; top: var(--bar-h); left: 0; width: 100%; height: 70px; background: rgba(255,255,255,0.96); display: flex; align-items: center; justify-content: space-between; padding: 0 20px; z-index: 1001; border-bottom: 1px solid var(--line); }
+        .nav-left span { font-size: 15px; letter-spacing: 0.12em; }
         .nav-left { display: flex; align-items: center; gap: 12px; cursor: pointer; }
         .logo-display { height: 55px; width: auto; border-radius: 5px; }
         .nav-right { display: flex; align-items: center; gap: 20px; font-size: 18px; }
         .hamburger-btn { background: none; border: none; font-size: 20px; cursor: pointer; color: var(--text-dark); }
         .cart-btn-wrapper { position: relative; cursor: pointer; }
-        .cart-count { position: absolute; top: -8px; right: -10px; background: var(--danger); color: white; font-size: 10px; padding: 2px 5px; border-radius: 50%; font-weight: 700; }
+        .cart-count { position: absolute; top: -8px; right: -10px; background: var(--accent); color: white; font-size: 10px; padding: 2px 5px; border-radius: 50%; font-weight: 700; }
 
         /* 側邊選單與購物車 */
         .menu-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.2); z-index: 1999; display: none; backdrop-filter: blur(2px); }
@@ -81,17 +129,18 @@
         .cart-item img { width: 50px; height: 65px; object-fit: cover; border-radius: 4px; }
 
         /* 商品展示區 */
-        .main-content { padding-top: 70px; min-height: 100vh; }
+        .main-content { padding-top: calc(70px + var(--bar-h)); min-height: 100vh; }
         .view-section { max-width: 1100px; margin: 0 auto; padding: 40px 20px; }
-        .product-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 20px; padding: 0 4px; }
-        .product-card { background: white; text-align: left; cursor: pointer; position: relative; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 6px rgba(0,0,0,0.06); }
-        .img-container { width: 100%; aspect-ratio: 4 / 5; overflow: hidden; background: #f9f9f9; position: relative; }
-        .product-card img { width: 100%; height: 100%; object-fit: cover; }
-        .product-card .card-info { padding: 8px 10px 10px; }
-        .product-card .card-name { font-size: 12px; color: #3e2723; line-height: 1.4; margin-bottom: 3px; }
-        .product-card .card-price { font-size: 12px; font-weight: 700; color: #3e2723; }
+        .product-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 24px 12px; margin-top: 20px; padding: 0 4px; }
+        .product-card { background: transparent; text-align: left; cursor: pointer; position: relative; overflow: hidden; }
+        .product-card:hover img { transform: scale(1.03); }
+        .img-container { width: 100%; aspect-ratio: 4 / 5; overflow: hidden; background: var(--img-bg); position: relative; border-radius: 4px; }
+        .product-card img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.4s ease; }
+        .product-card .card-info { padding: 10px 2px 6px; }
+        .product-card .card-name { font-size: 12px; color: var(--text); line-height: 1.5; margin-bottom: 4px; }
+        .product-card .card-price { font-size: 12px; font-weight: 500; color: var(--text); }
         @media screen and (min-width: 768px) {
-            .product-grid { grid-template-columns: repeat(4, 1fr); gap: 20px; padding: 0; }
+            .product-grid { grid-template-columns: repeat(4, 1fr); gap: 36px 20px; padding: 0; }
             .product-card .card-name { font-size: 14px; }
             .product-card .card-price { font-size: 14px; }
         }
@@ -100,7 +149,7 @@
         .detail-view { display: none; padding-top: 40px; }
         .detail-container { display: flex; flex-wrap: wrap; gap: 50px; text-align: left; }
         .detail-left { flex: 1.2; min-width: 300px; }
-        .main-img-holder { width: 100%; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 12px; margin-bottom: 15px; background: #f9f9f9; }
+        .main-img-holder { width: 100%; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 4px; margin-bottom: 15px; background: var(--img-bg); }
         .main-img-holder img { width: 100%; height: 100%; object-fit: cover; }
 
         /* 數量選擇器 (保留你指定的顏色樣式) */
@@ -120,17 +169,200 @@
         .export-text { display: none; color: var(--text-dark); border-bottom: 1px solid transparent; }
 
         /* 按鈕 */
-        .btn-primary { background: var(--text-dark); color: white; padding: 12px 24px; border: none; border-radius: 6px; font-weight: 700; cursor: pointer; width: 100%; }
-        .btn-secondary { background: #f2f2f2; color: var(--text-dark); padding: 12px 24px; border: none; border-radius: 6px; font-weight: 700; cursor: pointer; width: 100%; }
+        .btn-primary { background: var(--accent); color: white; padding: 13px 24px; border: none; border-radius: 4px; font-weight: 500; letter-spacing: 0.12em; cursor: pointer; width: 100%; transition: opacity 0.2s; }
+        .btn-primary:hover { opacity: 0.88; }
+        .btn-secondary { background: #fff; color: var(--text); padding: 12px 24px; border: 1px solid var(--line); border-radius: 4px; font-weight: 500; letter-spacing: 0.12em; cursor: pointer; width: 100%; }
         
         .modal { display: none; position: fixed; z-index: 3000; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); align-items: center; justify-content: center; }
-        .modal-content { background: white; padding: 20px; border-radius: 12px; width: 90%; max-width: 500px; max-height: 88vh; overflow-y: auto; }
+        .modal-content { background: white; padding: 20px; border-radius: 8px; width: 90%; max-width: 500px; max-height: 88vh; overflow-y: auto; }
         .form-group { margin-bottom: 10px; }
         .form-group label { display: block; font-size: 13px; margin-bottom: 4px; font-weight: 700; }
         .form-group input, .form-group textarea { width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 6px; }
+
+        /* ── 跑馬燈 ── */
+        .marquee-bar { position: fixed; top: 0; left: 0; width: 100%; height: var(--bar-h); background: var(--accent); color: #fff; z-index: 1002; overflow: hidden; display: flex; align-items: center; }
+        .marquee-track { display: flex; white-space: nowrap; will-change: transform; animation: marquee-scroll 30s linear infinite; }
+        .marquee-track span { font-size: 12px; letter-spacing: 0.12em; padding: 0 28px; }
+        .marquee-track span::after { content: '✦'; margin-left: 56px; opacity: 0.7; font-size: 10px; }
+        .marquee-bar:hover .marquee-track { animation-play-state: paused; }
+        @keyframes marquee-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+        .marquee-edit { position: absolute; right: 0; top: 0; height: 100%; padding: 0 12px; background: var(--accent); border: none; color: #fff; font-size: 12px; cursor: pointer; display: none; box-shadow: -8px 0 10px var(--accent); }
+
+        /* ── 會員 ── */
+        .member-box { margin: 30px 40px 0; padding-top: 18px; border-top: 1px solid var(--line); }
+        .member-box .m-status { font-size: 12px; color: var(--muted); line-height: 1.7; margin-bottom: 8px; }
+        .member-box .m-status strong { color: var(--text); font-weight: 500; }
+        .member-box button { width: 100%; padding: 10px; border: 1px solid var(--accent); background: #fff; color: var(--accent); border-radius: 4px; font-size: 13px; letter-spacing: 0.1em; cursor: pointer; }
+        .member-box button.filled { background: var(--accent); color: #fff; }
+        #loginModal .modal-content { padding: 28px 24px; }
+        #loginModal .form-group { margin-bottom: 16px; }
+        #loginModal .form-group label { font-size: 14px; margin-bottom: 8px; }
+        #loginModal .form-group input { padding: 14px 16px; font-size: 16px; border-radius: 4px; border-color: #dcdcdc; }
+        #loginModal .form-group input:focus { outline: none; border-color: var(--accent); }
+        #loginModal .btn-primary, #loginModal .btn-secondary { padding: 15px 24px; font-size: 15px; }
+        .login-hint { font-size: 12px; color: var(--muted); text-align: center; margin-top: 14px; line-height: 1.8; }
+        .login-hint a { color: var(--accent); font-weight: 700; }
+        .login-err { color: var(--danger); font-size: 12px; min-height: 18px; margin-top: 8px; text-align: center; }
+        .receipt-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 18px; }
+
+        /* ── 我的訂單 ── */
+        .member-box .m-link { display: block; padding: 10px 0; margin-bottom: 8px; font-size: 14px; color: var(--text); cursor: pointer; border-bottom: 1px solid var(--line); }
+        .member-box .m-link:hover { color: var(--accent); }
+        .orders-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+        .orders-tabs button { flex: 1; padding: 12px 0; background: none; border: none; border-bottom: 2px solid transparent; font-size: 14px; letter-spacing: 0.12em; color: var(--muted); cursor: pointer; font-family: inherit; }
+        .orders-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
+        .my-order { border: 1px solid var(--line); border-radius: 4px; margin-bottom: 16px; background: #fff; }
+        .my-order-hd { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+        .my-order-no { font-size: 14px; letter-spacing: 0.08em; }
+        .my-order-date { font-size: 12px; color: var(--muted); margin-top: 2px; }
+        .my-order-badges { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+        .badge { font-size: 11px; padding: 3px 10px; border-radius: 999px; white-space: nowrap; }
+        .badge.st { background: var(--accent-soft); color: var(--accent); }
+        .badge.st.done { background: #eef4ee; color: #3d6b45; }
+        .badge.st.cancel { background: #f2f2f2; color: #999; }
+        .badge.pay { border: 1px solid #e3c9a8; color: #a0673a; }
+        .badge.pay.paid { border-color: #b9d6bd; color: #3d6b45; }
+        .my-order-item { display: flex; gap: 12px; align-items: center; padding: 12px 16px; }
+        .my-order-item + .my-order-item { border-top: 1px dashed #f0f0f0; }
+        .my-order-item img { width: 56px; height: 70px; object-fit: cover; border-radius: 3px; background: var(--img-bg); flex-shrink: 0; }
+        .my-order-item .nm { font-size: 13px; line-height: 1.5; }
+        .my-order-item .sp { font-size: 12px; color: var(--muted); }
+        .my-order-item .pr { margin-left: auto; font-size: 13px; white-space: nowrap; }
+        .my-order-ft { padding: 12px 16px; border-top: 1px solid var(--line); background: #fcfbfa; font-size: 12px; color: var(--muted); line-height: 1.9; }
+        .my-order-ft .total { display: flex; justify-content: space-between; color: var(--text); font-size: 14px; }
+        .my-order-ft .total strong { color: var(--accent); font-weight: 600; }
+        .orders-empty { text-align: center; color: var(--muted); font-size: 13px; padding: 50px 0; line-height: 2; }
+
+        /* ── 商品圖片上傳 ── */
+        .img-thumbs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+        .img-thumb { position: relative; aspect-ratio: 4 / 5; border-radius: 4px; overflow: hidden; background: var(--img-bg); border: 1px solid var(--line); }
+        .img-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .img-thumb .cover-tag { position: absolute; left: 4px; bottom: 4px; background: var(--accent); color: #fff; font-size: 10px; padding: 1px 6px; border-radius: 2px; }
+        .img-thumb .t-btn { position: absolute; top: 4px; width: 22px; height: 22px; border-radius: 50%; border: none; background: rgba(255,255,255,0.92); font-size: 12px; line-height: 22px; text-align: center; cursor: pointer; padding: 0; }
+        .img-thumb .t-del { right: 4px; color: var(--danger); }
+        .img-thumb .t-cover { left: 4px; color: var(--accent); }
+        .img-thumb .t-no { position: absolute; left: 4px; top: 4px; background: var(--accent); color: #fff; font-size: 10px; width: 18px; height: 18px; border-radius: 50%; text-align: center; line-height: 18px; }
+        .img-thumb .t-move { position: absolute; bottom: 4px; display: flex; gap: 4px; left: 50%; transform: translateX(-50%); }
+        .img-thumb .t-move button { width: 24px; height: 22px; border: none; border-radius: 3px; background: rgba(255,255,255,0.92); font-size: 14px; line-height: 20px; padding: 0; cursor: pointer; color: var(--text); }
+        .img-thumb .t-move button:disabled { opacity: 0.3; cursor: default; }
+        .img-thumbs-empty { grid-column: 1 / -1; font-size: 12px; color: #aaa; padding: 18px 0; text-align: center; border: 1px dashed #ddd; border-radius: 4px; }
+        .img-upload-btn, .img-url-btn { flex: 1; padding: 10px; border-radius: 4px; font-size: 13px; text-align: center; cursor: pointer; font-family: inherit; }
+        .img-upload-btn { background: var(--accent); color: #fff; border: 1px solid var(--accent); font-weight: 400 !important; margin: 0 !important; display: block !important; }
+        .img-url-btn { background: #fff; color: var(--text); border: 1px solid #ddd; flex: 0 0 auto; }
+        #img-url-row button.img-url-btn { padding: 8px 14px; }
+
+        /* ── 本期新品挑選 ── */
+        .new-edit-btn { display: none; background: var(--text); color: #fff; border: none; padding: 5px 10px; border-radius: 4px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+        .picker-count { font-size: 13px; color: var(--accent); }
+        .picker-selected { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; min-height: 72px; align-items: center; }
+        .picker-selected .ps-empty { font-size: 12px; color: #aaa; }
+        .ps-item { position: relative; flex: 0 0 auto; width: 52px; height: 65px; border-radius: 3px; overflow: hidden; background: var(--img-bg); }
+        .ps-item img { width: 100%; height: 100%; object-fit: cover; }
+        .ps-item .ps-no { position: absolute; left: 3px; top: 3px; background: var(--accent); color: #fff; font-size: 10px; width: 16px; height: 16px; border-radius: 50%; text-align: center; line-height: 16px; }
+        .ps-item .ps-x { position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; border: none; background: rgba(255,255,255,0.9); color: var(--danger); font-size: 10px; line-height: 16px; padding: 0; cursor: pointer; }
+        .picker-input { padding: 10px 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; font-family: inherit; }
+        .picker-list { flex: 1; overflow-y: auto; border-top: 1px solid var(--line); min-height: 200px; }
+        .pk-row { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+        .pk-row.disabled { opacity: 0.4; cursor: not-allowed; }
+        .pk-row input { width: 18px; height: 18px; accent-color: var(--accent); flex-shrink: 0; }
+        .pk-row img { width: 44px; height: 55px; object-fit: cover; border-radius: 3px; background: var(--img-bg); flex-shrink: 0; }
+        .pk-row .pk-name { font-size: 13px; line-height: 1.4; }
+        .pk-row .pk-meta { font-size: 11px; color: var(--muted); }
+
+        /* ── 規格對應照片 ── */
+        .spec-img-map { border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; }
+        .sim-row { padding: 8px 0; }
+        .sim-row + .sim-row { border-top: 1px dashed #eee; }
+        .sim-name { font-size: 12px; margin-bottom: 6px; }
+        .sim-name small { color: #aaa; margin-right: 6px; }
+        .sim-opts { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+        .sim-opt { flex: 0 0 auto; width: 38px; height: 48px; border-radius: 3px; border: 2px solid transparent; overflow: hidden; cursor: pointer; background: var(--img-bg); padding: 0; position: relative; }
+        .sim-opt img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .sim-opt.none { font-size: 10px; color: #999; border: 1px dashed #ddd; width: 44px; }
+        .sim-opt.sel { border-color: var(--accent); }
+        .sim-opt.none.sel { border: 2px solid var(--accent); color: var(--accent); }
+        .sim-opt .sim-no { position: absolute; right: 1px; bottom: 1px; font-size: 9px; background: rgba(255,255,255,0.85); padding: 0 3px; border-radius: 2px; color: var(--text); }
+
+        /* ── 各頁標題（統一置左） ── */
+        .page-title { text-align: left; font-size: 22px; font-weight: 500; letter-spacing: 0.15em; margin-bottom: 24px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+        .page-title + .page-sub { margin-top: -18px; }
+        .page-sub { text-align: left; font-size: 12px; color: var(--muted); margin-bottom: 24px; }
+
+        /* ── 免運提示 ── */
+        .ship-hint { font-size: 12px; color: var(--muted); margin-bottom: 14px; line-height: 1.6; }
+        .ship-hint strong { color: var(--accent); font-weight: 600; }
+        .ship-bar { height: 4px; background: #f0ebe5; border-radius: 2px; margin-top: 6px; overflow: hidden; }
+        .ship-bar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+
+        /* ── 頁尾 ── */
+        .site-footer { background: #fff; border-top: 1px solid var(--line); padding: 28px 20px 36px; display: flex; justify-content: center; align-items: center; }
+        .site-footer a { font-size: 13px; color: var(--text); text-decoration: none; letter-spacing: 0.12em; padding: 0 22px; cursor: pointer; transition: color 0.2s; }
+        .site-footer a:hover { color: var(--accent); }
+        .footer-sep { width: 1px; height: 12px; background: #d9d9d9; }
+
+        /* ── 首頁輪播 ── */
+        .home-carousel-wrap { margin: 0 -20px; }
+        .home-carousel { position: relative; width: 100%; aspect-ratio: 4 / 5; overflow: hidden; background: var(--img-bg); touch-action: pan-y; }
+        .carousel-track { display: flex; height: 100%; transition: transform 0.5s ease; }
+        .carousel-track img { min-width: 100%; height: 100%; object-fit: cover; display: block; }
+        .carousel-dots { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; }
+        .carousel-dots span { width: 6px; height: 6px; border-radius: 50%; background: #fff; opacity: 0.5; transition: all 0.3s; cursor: pointer; }
+        .carousel-dots span.active { opacity: 1; width: 18px; border-radius: 3px; }
+        .carousel-edit { display: none; text-align: center; margin-top: 12px; }
+        .carousel-edit button { background: var(--text); color: #fff; border: none; padding: 8px 16px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+        @media screen and (min-width: 768px) {
+            .home-carousel-wrap { margin: 32px auto 0; max-width: 560px; }
+            .home-carousel { border-radius: 4px; }
+        }
+
+        /* ── 首頁 ── */
+        .home-hero { text-align: center; padding: 56px 20px 40px; }
+        .home-hero .hero-logo { width: 150px; margin-bottom: 18px; }
+        .home-hero h1 { font-size: 22px; font-weight: 500; letter-spacing: 0.25em; margin-bottom: 6px; }
+        .home-hero .tagline { font-size: 13px; color: var(--muted); letter-spacing: 0.2em; }
+        .home-hero .hero-desc { margin-top: 22px; font-size: 13px; color: var(--text); line-height: 2.1; }
+        .home-hero .hero-desc .divider { display: inline-block; width: 24px; height: 1px; background: var(--accent); vertical-align: middle; margin: 0 10px; }
+        .hero-notice { margin-top: 26px; font-size: 12px; color: var(--muted); line-height: 1.9; padding: 12px 22px; background: var(--accent-soft); border-radius: 999px; display: inline-block; }
+        .hero-notice span { color: var(--accent); font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+        .hero-social { display: flex; justify-content: center; gap: 28px; margin-top: 22px; }
+        .hero-social a { text-decoration: none; color: var(--text); font-size: 16px; transition: color 0.2s; }
+        .hero-social a:hover { color: var(--accent); }
+
+        .section-head { display: flex; align-items: flex-end; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+        .section-head .en { font-family: 'Cormorant Garamond', serif; font-style: italic; font-size: 28px; line-height: 1; color: var(--accent); }
+        .section-head .zh { font-size: 12px; color: var(--muted); letter-spacing: 0.25em; margin-top: 6px; }
+        .section-head .more { font-size: 12px; color: var(--text); letter-spacing: 0.15em; cursor: pointer; white-space: nowrap; }
+        .section-head .more:hover { color: var(--accent); }
+        .new-tag { position: absolute; top: 8px; left: 8px; background: #fff; color: var(--accent); font-family: 'Cormorant Garamond', serif; font-style: italic; font-size: 12px; padding: 1px 8px; border-radius: 2px; letter-spacing: 0.08em; }
+        .new-empty { grid-column: 1 / -1; text-align: center; color: var(--muted); font-size: 13px; padding: 40px 0; }
     </style>
 </head>
 <body>
+
+    <!-- 跑馬燈（內容由管理員在網站上編輯，存在 momoko_settings/site_marquee） -->
+    <div class="marquee-bar" id="marquee-bar">
+        <div class="marquee-track" id="marquee-track"></div>
+        <button class="marquee-edit" id="marquee-edit-btn" onclick="openMarqueeModal()">✏️ 編輯</button>
+    </div>
+
+    <div id="marqueeModal" class="modal">
+        <div class="modal-content">
+            <h3 style="margin-bottom:8px;">編輯跑馬燈</h3>
+            <p style="font-size:12px; color:#aaa; margin-bottom:12px;">一行一則訊息，會依序輪流跑。全部清空就會隱藏跑馬燈。</p>
+            <div class="form-group"><textarea id="marquee-input" rows="5" placeholder="例：全館滿 $1500 免運～&#10;新品上架中 ✶"></textarea></div>
+            <div class="form-group"><label>速度</label>
+                <select id="marquee-speed" style="width:100%; padding:8px; border:1px solid #ddd; border-radius:6px;">
+                    <option value="slow">慢</option>
+                    <option value="normal">普通</option>
+                    <option value="fast">快</option>
+                </select>
+            </div>
+            <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:12px;">
+                <button onclick="closeMarqueeModal()" class="btn-secondary">取消</button>
+                <button onclick="saveMarquee()" class="btn-primary">儲存</button>
+            </div>
+        </div>
+    </div>
 
     <header class="top-navbar">
         <div class="nav-left" onclick="showSection('home')">
@@ -148,7 +380,7 @@
     </header>
 
     <!-- 搜尋框 -->
-    <div id="search-bar" style="display:none; position:fixed; top:70px; left:0; width:100%; background:#fff; z-index:1000; padding:12px 16px; box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+    <div id="search-bar" style="display:none; position:fixed; top:calc(70px + var(--bar-h)); left:0; width:100%; background:#fff; z-index:1000; padding:12px 16px; box-shadow:0 2px 8px rgba(0,0,0,0.08);">
         <div style="display:flex; gap:8px; align-items:center; max-width:600px; margin:0 auto;">
             <input type="text" id="search-input" placeholder="搜尋商品名稱..." oninput="searchProducts()" 
                    style="flex:1; padding:10px 14px; border:1px solid #ddd; border-radius:20px; font-size:14px; outline:none;">
@@ -166,17 +398,17 @@
     <div style="display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap;">
         <button type="button" id="btn-cat-jp"
                 onclick="selectMainCat('🇯🇵 選物')" 
-                style="font-size: 11px; padding: 6px 12px; border: 1px solid #8d6e63; background: #fff; border-radius: 20px; cursor: pointer; transition: all 0.2s;">
+                style="font-size: 11px; padding: 6px 12px; border: 1px solid var(--accent); background: #fff; border-radius: 20px; cursor: pointer; transition: all 0.2s;">
             🇯🇵 選物
         </button>
         <button type="button" id="btn-cat-used"
                 onclick="selectMainCat('二手衣')" 
-                style="font-size: 11px; padding: 6px 12px; border: 1px solid #8d6e63; background: #fff; border-radius: 20px; cursor: pointer; transition: all 0.2s;">
+                style="font-size: 11px; padding: 6px 12px; border: 1px solid var(--accent); background: #fff; border-radius: 20px; cursor: pointer; transition: all 0.2s;">
             二手衣
         </button>
         <button type="button" id="btn-cat-hook"
                 onclick="selectMainCat('勾來勾去')" 
-                style="font-size: 11px; padding: 6px 12px; border: 1px solid #8d6e63; background: #fff; border-radius: 20px; cursor: pointer; transition: all 0.2s;">
+                style="font-size: 11px; padding: 6px 12px; border: 1px solid var(--accent); background: #fff; border-radius: 20px; cursor: pointer; transition: all 0.2s;">
             勾來勾去
         </button>
     </div>
@@ -197,18 +429,38 @@
     </div>
 
     <!-- 目前選中的分類顯示 -->
-    <div id="selected-cat-display" style="margin-top: 10px; padding: 8px 12px; background: #fdf6f0; border-radius: 8px; font-size: 12px; color: #8d6e63; display: none;">
+    <div id="selected-cat-display" style="margin-top: 10px; padding: 8px 12px; background: var(--accent-soft); border-radius: 8px; font-size: 12px; color: var(--accent); display: none;">
         已選：<strong id="selected-cat-text"></strong>
     </div>
 
     <input type="hidden" id="form-cat">
 </div>
-            <div class="form-group"><label>圖片網址 (多張請用逗號隔開)</label><textarea id="form-img" rows="3"></textarea></div>
+            <div class="form-group">
+                <label>商品圖片 <span style="font-weight:400; color:#aaa; font-size:12px;">（第一張是封面，最多 15 張）</span></label>
+                <div id="img-thumbs" class="img-thumbs"></div>
+                <div style="display:flex; gap:8px; margin-top:8px;">
+                    <label class="img-upload-btn">
+                        📷 上傳圖片
+                        <input type="file" id="img-file" accept="image/*" multiple style="display:none;" onchange="uploadProductImgs(this)">
+                    </label>
+                    <button type="button" class="img-url-btn" onclick="toggleImgUrl()">🔗 貼上網址</button>
+                </div>
+                <div id="img-url-row" style="display:none; gap:8px; margin-top:8px;">
+                    <input type="text" id="img-url-input" placeholder="貼上圖片網址" style="flex:1;" onkeydown="if(event.key==='Enter'){event.preventDefault();addImgUrl();}">
+                    <button type="button" class="img-url-btn" onclick="addImgUrl()">加入</button>
+                </div>
+                <div id="img-upload-status" style="font-size:12px; color:var(--accent); margin-top:6px;"></div>
+                <input type="hidden" id="form-img">
+            </div>
             <div class="form-group"><label>商品名稱</label><input type="text" id="form-name"></div>
             <div class="form-group"><label>售價</label><input type="text" id="form-price"></div>
             <div class="form-group"><label>原價（選填，有填才顯示特價）</label><input type="text" id="form-original-price"></div>
-            <div class="form-group"><label>顏色 (用逗號隔開)</label><input type="text" id="form-colors" placeholder="如：米白,黑色"></div>
-            <div class="form-group"><label>尺寸 (用逗號隔開)</label><input type="text" id="form-sizes" placeholder="如：S,M,L"></div>
+            <div class="form-group"><label>顏色 (用逗號隔開)</label><input type="text" id="form-colors" placeholder="如：米白,黑色" oninput="renderSpecImgMap()"></div>
+            <div class="form-group"><label>尺寸 (用逗號隔開)</label><input type="text" id="form-sizes" placeholder="如：S,M,L" oninput="renderSpecImgMap()"></div>
+            <div class="form-group" id="spec-img-group" style="display:none;">
+                <label>規格對應照片 <span style="font-weight:400; color:#aaa; font-size:12px;">（選填：客人選這個規格時，會自動跳到這張照片）</span></label>
+                <div id="spec-img-map" class="spec-img-map"></div>
+            </div>
             <div class="form-group"><label>描述</label><textarea id="form-desc" rows="3"></textarea></div>
             <div style="text-align:right; display: flex; gap: 10px;">
                 <button onclick="closeModal()" class="btn-secondary">取消</button>
@@ -231,11 +483,39 @@
         </div>
     </div>
 
+    <!-- 運費設定 Modal（管理員） -->
+    <div id="shipModal" class="modal">
+        <div class="modal-content" style="max-width:380px;">
+            <h3 style="margin-bottom:6px;">運費設定</h3>
+            <p style="font-size:12px; color:#aaa; margin-bottom:16px;">結帳時自動計算，購物車也會提示「還差多少免運」。</p>
+            <div class="form-group"><label>7-11 店到店運費（NT$）</label><input type="number" id="ship-fee" min="0" placeholder="60"></div>
+            <div class="form-group"><label>滿額免運門檻（NT$）</label><input type="number" id="ship-free-over" min="0" placeholder="例：1500，填 0 代表不提供免運"></div>
+            <div style="display:flex; gap:10px; margin-top:14px;">
+                <button onclick="closeShipModal()" class="btn-secondary">取消</button>
+                <button onclick="saveShipping()" class="btn-primary">儲存</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 會員登入 Modal（與代購系統同一組帳號） -->
+    <div id="loginModal" class="modal">
+        <div class="modal-content" style="max-width:360px;">
+            <h3 style="margin-bottom:22px; text-align:center; letter-spacing:0.15em;">會員登入</h3>
+            <div class="form-group"><label>會員編號</label><input type="text" id="login-mid" placeholder="例：M001" autocapitalize="characters" onkeydown="if(event.key==='Enter')document.getElementById('login-pwd').focus()"></div>
+            <div class="form-group"><label>密碼</label><input type="password" id="login-pwd" placeholder="請輸入密碼" onkeydown="if(event.key==='Enter')doMemberLogin()"></div>
+            <button id="login-submit" class="btn-primary" style="margin-top:8px;" onclick="doMemberLogin()">登入</button>
+            <div class="login-err" id="login-err"></div>
+            <button class="btn-secondary" style="margin-top:4px;" onclick="closeLoginModal()">取消</button>
+            <p class="login-hint">還沒有會員帳號？<br><a href="https://lin.ee/Pn0UEfk" target="_blank">LINE 聯繫 ももコ 開通 →</a></p>
+        </div>
+    </div>
+
     <div id="checkout-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:#ffffff; z-index:4000; overflow-y:auto; padding:40px 20px;">
         <div class="checkout-container" id="receipt-capture">
-            <h2 style="text-align:center; margin-bottom:20px;">結帳明細</h2>
+            <h2 style="text-align:center; margin-bottom:12px;">結帳明細</h2>
+            <div class="receipt-meta"><span id="receipt-member"></span><span id="receipt-order-no"></span></div>
             <div id="checkout-items-list"></div>
-            <div style="text-align:right; font-weight:700; font-size:18px; margin:20px 0; border-top:2px solid #3e2723; padding-top:10px;">
+            <div style="text-align:right; font-weight:700; font-size:18px; margin:20px 0; border-top:2px solid var(--text); padding-top:10px;">
                 總金額 <span id="checkout-final-total">NT$ 0</span>
             </div>
             <div style="border-top:1px solid #eee; padding-top:20px;">
@@ -249,7 +529,7 @@
             </div>
         </div>
         <div style="max-width:500px; margin: 25px auto; display:flex; flex-direction:column; gap:10px;">
-            <button class="btn-primary" onclick="exportToPng()">確認並下載明細</button>
+            <button class="btn-primary" id="export-btn" onclick="exportToPng()">確認並下載明細</button>
             <button class="btn-secondary" onclick="closeCheckout()">返回修改</button>
         </div>
     </div>
@@ -258,21 +538,26 @@
     <div id="payment-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:#ffffff; z-index:9999; overflow-y:auto; padding:40px 20px;">
         <div style="max-width:500px; width:100%; margin:0 auto; text-align:center; padding-top:60px;">
             <div style="font-size:40px; margin-bottom:16px;">🧾</div>
-            <h2 style="font-size:22px; font-weight:700; color:#3e2723; margin-bottom:10px;">付款頁面</h2>
+            <h2 style="font-size:22px; font-weight:700; color:var(--text); margin-bottom:10px;">付款頁面</h2>
+            <p style="font-size:13px; color:var(--text); margin-bottom:6px;">訂單編號　<strong id="payment-order-no" style="color:var(--accent); letter-spacing:0.08em;"></strong></p>
             <p style="font-size:14px; color:#888; line-height:2; margin-bottom:32px;">
                 明細已下載完成！<br>
                 請填寫表單並上傳明細截圖完成訂單 🙏<br>
                 <span style="color:#d32f2f; font-size:10px;">✽</span> 匯款完成並填寫表單才算是成功下單呦<br>
                 <span style="color:#d32f2f; font-size:10px;">✽</span> 請確認已閱讀過
                 <span onclick="document.getElementById('payment-overlay').style.display='none'; closeCheckout(); showSection('notice');" 
-                      style="text-decoration:underline; cursor:pointer; color:#8d6e63;">注意事項</span>
+                      style="text-decoration:underline; cursor:pointer; color:var(--accent);">注意事項</span>
             </p>
             <a href="https://forms.gle/Y6bbNwufBsKBp6bF7" target="_blank"
-               style="display:block; width:100%; padding:16px; background:#3e2723; color:#fff; border-radius:10px; font-size:16px; font-weight:700; text-decoration:none; margin-bottom:12px;">
+               style="display:block; width:100%; padding:16px; background:var(--accent); color:#fff; border-radius:4px; font-size:16px; font-weight:700; text-decoration:none; margin-bottom:12px;">
                 前往填寫表單 →
             </a>
+            <button onclick="document.getElementById('payment-overlay').style.display='none'; closeCheckout(); showSection('orders'); window.scrollTo(0,0);"
+                    style="width:100%; padding:14px; background:#fff; color:var(--accent); border:1px solid var(--accent); border-radius:4px; font-size:14px; cursor:pointer; margin-bottom:12px;">
+                查看我的訂單
+            </button>
             <button onclick="document.getElementById('payment-overlay').style.display='none'; closeCheckout();"
-                    style="width:100%; padding:14px; background:#f5f0eb; color:#3e2723; border:none; border-radius:10px; font-size:14px; cursor:pointer;">
+                    style="width:100%; padding:14px; background:#fff; color:var(--text); border:1px solid var(--line); border-radius:4px; font-size:14px; cursor:pointer;">
                 返回首頁
             </button>
         </div>
@@ -288,7 +573,8 @@
         </div>
         <div id="cart-body" class="cart-body"></div>
         <div style="padding: 20px; border-top: 1px solid var(--line);">
-            <div style="display:flex; justify-content:space-between; margin-bottom:15px; font-weight:700;"><span>總計</span><span id="cart-total">NT$ 0</span></div>
+            <div style="display:flex; justify-content:space-between; margin-bottom:8px; font-weight:700;"><span>總計</span><span id="cart-total">NT$ 0</span></div>
+            <div id="cart-ship-hint" class="ship-hint"></div>
             <button class="btn-primary" onclick="openCheckout()">前往結帳</button>
         </div>
     </div>
@@ -300,7 +586,7 @@
         
         <div class="menu-group">
             <a onclick="toggleSubMenu()" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer;">
-               ももコ｜ 🇯🇵 日本選物 <span id="menu-arrow" style="transition: 0.3s; font-size: 10px;">▼</span>
+               All <span id="menu-arrow" style="transition: 0.3s; font-size: 10px;">▼</span>
             </a>
             <div id="sub-menu-items" style="display: none; background-color: #fcfcfc;">
                 <a onclick="showSection('shop', '🇯🇵 選物 | Tops'); toggleNav(false);" style="padding-left: 60px; font-size: 14px; color:#666;">- Tops</a>
@@ -321,74 +607,112 @@
         <hr style="border: 0; border-top: 1px solid #eee; margin: 10px 40px;">
         <a onclick="showSection('how-to-buy'); toggleNav(false);">購買方法</a>
         <a onclick="showSection('notice'); toggleNav(false);">注意事項</a>
-        <a id="admin-btn" onclick="adminAction()" style="font-size: 11px; margin-top: 50px; color: #bbb;">管理員登入</a>
+        <div class="member-box">
+            <div class="m-status" id="member-status">尚未登入會員</div>
+            <a class="m-link" id="my-orders-link" style="display:none;" onclick="showSection('orders'); toggleNav(false);">我的訂單 →</a>
+            <a class="m-link" id="ship-setting-link" style="display:none;" onclick="toggleNav(false); openShipModal();">⚙️ 運費設定</a>
+            <button id="member-btn" class="filled" onclick="memberAction()">會員登入</button>
+        </div>
     </nav>
 
     <main class="main-content">
-        <section id="view-home" class="view-section" style="text-align: center;">
-            <img id="hero-logo" src="https://raw.githubusercontent.com/irenetong126-hash/test123/main/momoko_logo_%E9%80%8F%E6%98%8E.png" style="width:140px; margin-bottom:20px; border-radius:10px;">
-            <h1>ももコ・もも購</h1>
-            <p>太多的東西・有時選物</p>
-
-            <p style="margin-top: 22px; font-size: 14px; color: #8d6e63; line-height: 2;">
-                🇯🇵 日本代購｜鉤織小物｜Second-hand<br>
-                ☁ 最奇怪ㄉ複合式小店 ☁<br>
-                但希望大家開心逛u ✶ 開心買u ✶
-            </p>
-
-            <p style="margin-top: 24px; font-size: 13px; color: #aaa; line-height: 1.9; padding: 14px 20px; background: #ede8e3; border-radius: 10px; display: inline-block;">
-                購買前請先閱讀
-                <span onclick="showSection('how-to-buy')" style="color:#8d6e63; font-weight:700; cursor:pointer; text-decoration: underline;">購買方法</span>
-                以及
-                <span onclick="showSection('notice')" style="color:#8d6e63; font-weight:700; cursor:pointer; text-decoration: underline;">注意事項</span>
-                🙏
-            </p>
-
-            <div style="display: flex; justify-content: center; gap: 28px; margin-top: 20px;">
-                <a href="https://www.instagram.com/momo.oko._?igsh=aGlhM2NocHBwMTAy&utm_source=qr" target="_blank" style="text-decoration:none; color:#3e2723;">
-                    <i class="fa-brands fa-instagram" style="font-size:16px;"></i>
-                </a>
-                <a href="https://lin.ee/VE10qBb" target="_blank" style="text-decoration:none; color:#3e2723;">
-                    <i class="fa-brands fa-line" style="font-size:16px;"></i>
-                </a>
-                <a href="https://line.me/ti/g2/0IFXHEWfn9AoVkBSLmiRBBYi1N1hHcOhUH_S-A?utm_source=invitation&utm_medium=link_copy&utm_campaign=default" target="_blank" style="text-decoration:none; color:#3e2723;">
-                    <i class="fa-solid fa-users" style="font-size:16px;"></i>
-                </a>
-            </div>
-
+        <section id="view-home" class="view-section" style="padding-top:0;">
             <!-- 首頁輪播 -->
-            <div style="position:relative; margin-top:28px;">
-                <div id="home-carousel" style="position:relative; width:100%; max-width:500px; margin:0 auto; border-radius:14px; overflow:hidden; aspect-ratio:4/5;">
-                    <div id="carousel-track" style="display:flex; transition:transform 0.4s ease; height:100%;">
-                        <img src="https://github.com/irenetong126-hash/test123/blob/main/IMG_0317.JPG?raw=true" style="min-width:100%; height:100%; object-fit:cover;">
-                        <img src="https://github.com/irenetong126-hash/test123/blob/main/IMG_0316.JPG?raw=true" style="min-width:100%; height:100%; object-fit:cover;">
-                        <img src="https://github.com/irenetong126-hash/test123/blob/main/IMG_0318.JPG?raw=true" style="min-width:100%; height:100%; object-fit:cover;">
-                    </div>
-                    <button onclick="carouselMove(-1)" style="position:absolute; left:10px; top:50%; transform:translateY(-50%); background:rgba(255,255,255,0.7); border:none; border-radius:50%; width:32px; height:32px; font-size:14px; cursor:pointer;">‹</button>
-                    <button onclick="carouselMove(1)" style="position:absolute; right:10px; top:50%; transform:translateY(-50%); background:rgba(255,255,255,0.7); border:none; border-radius:50%; width:32px; height:32px; font-size:14px; cursor:pointer;">›</button>
-                    <div style="position:absolute; bottom:10px; left:50%; transform:translateX(-50%); display:flex; gap:6px;">
-                        <span id="dot-0" style="width:6px; height:6px; border-radius:50%; background:#fff; opacity:1; display:inline-block;"></span>
-                        <span id="dot-1" style="width:6px; height:6px; border-radius:50%; background:#fff; opacity:0.4; display:inline-block;"></span>
-                        <span id="dot-2" style="width:6px; height:6px; border-radius:50%; background:#fff; opacity:0.4; display:inline-block;"></span>
-                    </div>
+            <div class="home-carousel-wrap">
+                <div id="home-carousel" class="home-carousel">
+                    <div id="carousel-track" class="carousel-track"></div>
+                    <div id="carousel-dots" class="carousel-dots"></div>
                 </div>
                 <!-- 管理員換圖按鈕 -->
-                <div id="carousel-edit-btn" style="display:none; margin-top:10px;">
-                    <button onclick="openCarouselModal()" style="background:#3e2723; color:#fff; border:none; padding:8px 16px; border-radius:8px; font-size:12px; cursor:pointer;">✏️ 更換輪播照片</button>
+                <div id="carousel-edit-btn" class="carousel-edit">
+                    <button onclick="openCarouselModal()">✏️ 更換輪播照片</button>
                 </div>
             </div>
+
+            <!-- 品牌區 -->
+            <div class="home-hero">
+                <img id="hero-logo" class="hero-logo" src="https://raw.githubusercontent.com/irenetong126-hash/test123/main/momoko_logo_%E9%80%8F%E6%98%8E.png" alt="ももコ logo">
+                <h1>ももコ・もも購</h1>
+                <p class="tagline">太多的東西・有時選物</p>
+
+                <p class="hero-desc">
+                    🇯🇵 日本代購<span class="divider"></span>鉤織小物<span class="divider"></span>Second-hand<br>
+                    最奇怪ㄉ複合式小店・希望大家開心逛u 開心買u
+                </p>
+
+                <div class="hero-notice">
+                    購買前請先閱讀
+                    <span onclick="showSection('how-to-buy')">購買方法</span>
+                    以及
+                    <span onclick="showSection('notice')">注意事項</span>
+                </div>
+
+                <div class="hero-social">
+                    <a href="https://www.instagram.com/momo.oko._?igsh=aGlhM2NocHBwMTAy&utm_source=qr" target="_blank" aria-label="Instagram"><i class="fa-brands fa-instagram"></i></a>
+                    <a href="https://lin.ee/VE10qBb" target="_blank" aria-label="LINE"><i class="fa-brands fa-line"></i></a>
+                    <a href="https://line.me/ti/g2/0IFXHEWfn9AoVkBSLmiRBBYi1N1hHcOhUH_S-A?utm_source=invitation&utm_medium=link_copy&utm_campaign=default" target="_blank" aria-label="LINE 社群"><i class="fa-solid fa-users"></i></a>
+                </div>
+            </div>
+
+            <!-- 本期新品 -->
+            <div class="home-new">
+                <div class="section-head">
+                    <div>
+                        <div class="en">New Arrivals</div>
+                        <div class="zh">本期新品</div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:14px;">
+                        <button class="new-edit-btn" id="new-edit-btn" onclick="openNewPicker()">✏️ 選擇新品</button>
+                        <div class="more" onclick="showSection('shop', '')">看全部商品 →</div>
+                    </div>
+                </div>
+                <div class="product-grid" id="new-arrivals-list"></div>
+            </div>
         </section>
+
+        <!-- 本期新品挑選 Modal（管理員） -->
+        <div id="newPickerModal" class="modal">
+            <div class="modal-content" style="max-width:560px; display:flex; flex-direction:column; max-height:90vh; padding:22px 20px;">
+                <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:12px;">
+                    <h3>選擇本期新品</h3>
+                    <span id="new-picker-count" class="picker-count"></span>
+                </div>
+                <div id="new-picker-selected" class="picker-selected"></div>
+                <div style="display:flex; gap:8px; margin:12px 0 10px;">
+                    <input type="text" id="new-picker-search" placeholder="🔍 搜尋商品名稱" oninput="renderNewPicker()" class="picker-input" style="flex:1; min-width:0;">
+                    <select id="new-picker-cat" onchange="renderNewPicker()" class="picker-input" style="flex:0 0 108px; min-width:0;">
+                        <option value="">全部分類</option>
+                        <option value="🇯🇵 選物">🇯🇵 選物</option>
+                        <option value="二手衣">二手衣</option>
+                        <option value="勾來勾去">勾來勾去</option>
+                    </select>
+                </div>
+                <div id="new-picker-list" class="picker-list"></div>
+                <div style="display:flex; gap:10px; margin-top:14px;">
+                    <button onclick="closeNewPicker()" class="btn-secondary">取消</button>
+                    <button onclick="saveNewPicks()" class="btn-primary">儲存</button>
+                </div>
+            </div>
+        </div>
 
         <!-- 輪播編輯 Modal -->
         <div id="carouselModal" class="modal">
             <div class="modal-content">
-                <h3 style="margin-bottom:15px;">更換輪播照片</h3>
-                <p style="font-size:12px; color:#aaa; margin-bottom:12px;">每行一個圖片網址，最多可放 5 張</p>
-                <div class="form-group"><label>第 1 張網址</label><input type="text" id="c-img-0"></div>
-                <div class="form-group"><label>第 2 張網址</label><input type="text" id="c-img-1"></div>
-                <div class="form-group"><label>第 3 張網址</label><input type="text" id="c-img-2"></div>
-                <div class="form-group"><label>第 4 張網址（選填）</label><input type="text" id="c-img-3"></div>
-                <div class="form-group"><label>第 5 張網址（選填）</label><input type="text" id="c-img-4"></div>
+                <h3 style="margin-bottom:6px;">更換輪播照片</h3>
+                <p style="font-size:12px; color:#aaa; margin-bottom:14px;">最多 5 張，建議用直式 4:5 照片。數字就是輪播順序，可用 ‹ › 調整。</p>
+                <div id="c-thumbs" class="img-thumbs"></div>
+                <div style="display:flex; gap:8px; margin-top:10px;">
+                    <label class="img-upload-btn">
+                        📷 上傳照片
+                        <input type="file" accept="image/*" multiple style="display:none;" onchange="uploadCarouselImgs(this)">
+                    </label>
+                    <button type="button" class="img-url-btn" onclick="toggleCUrl()">🔗 貼上網址</button>
+                </div>
+                <div id="c-url-row" style="display:none; gap:8px; margin-top:8px;">
+                    <input type="text" id="c-url-input" placeholder="貼上圖片網址" style="flex:1; min-width:0; padding:8px; border:1px solid #ddd; border-radius:6px;" onkeydown="if(event.key==='Enter'){event.preventDefault();addCUrl();}">
+                    <button type="button" class="img-url-btn" style="padding:8px 14px;" onclick="addCUrl()">加入</button>
+                </div>
+                <div id="c-upload-status" style="font-size:12px; color:var(--accent); margin-top:6px;"></div>
                 <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:12px;">
                     <button onclick="closeCarouselModal()" class="btn-secondary">取消</button>
                     <button onclick="saveCarousel()" class="btn-primary">儲存</button>
@@ -397,12 +721,12 @@
         </div>
 
         <section id="view-shop" class="view-section" style="display: none;">
-            <h2 id="current-cat" style="text-align: center; margin-bottom: 20px;">所有商品</h2>
+            <h2 id="current-cat" class="page-title">All</h2>
 
             <!-- 二手衣專屬橫幅，只在二手衣頁面顯示 -->
             <div id="used-clothes-banner" style="display:none; text-align:center; margin-bottom: 30px;">
                 <a href="https://myship.7-11.com.tw/general/detail/GM2502032009290" target="_blank"
-                   style="display: inline-block; padding: 18px 32px; background: #3e2723; color: white; border-radius: 12px; text-decoration: none; font-size: 17px; font-weight: 700; letter-spacing: 0.1em; box-shadow: 0 4px 15px rgba(62,39,35,0.25); transition: opacity 0.2s;"
+                   style="display: inline-block; padding: 18px 32px; background: var(--accent); color: white; border-radius: 4px; text-decoration: none; font-size: 17px; font-weight: 700; letter-spacing: 0.1em; box-shadow: none; transition: opacity 0.2s;"
                    onmouseover="this.style.opacity='0.85'" onmouseout="this.style.opacity='1'">
                     二手衣這邊請 →
                 </a>
@@ -410,63 +734,54 @@
             </div>
 
             <div class="product-grid" id="product-list">
-                <div id="admin-add" class="product-card" style="display:none; border:2px dashed #ddd; border-radius:12px; aspect-ratio:4/5; align-items:center; justify-content:center; cursor:pointer; background:#fafafa;" onclick="openModal()"><i class="fa-solid fa-plus" style="font-size:24px; color:#ccc;"></i></div>
+                <div id="admin-add" class="product-card" style="display:none; border:2px dashed #ddd; border-radius:4px; aspect-ratio:4/5; align-items:center; justify-content:center; cursor:pointer; background:#fafafa;" onclick="openModal()"><i class="fa-solid fa-plus" style="font-size:24px; color:#ccc;"></i></div>
             </div>
         </section>
 
         <section id="view-detail" class="view-section detail-view"></section>
         
        <section id="view-how-to-buy" class="view-section" style="display: none;">
-         <div style="background-color: #f5f5f5; padding: 20px; border-radius: 15px; margin-bottom: 20px; border-left: 5px solid #ccc; text-align: center; line-height: 1.8;">
-    <h2 style="text-align: center; margin-bottom: 20px; font-size: 18px;">購買方法</h2>
-        <p style="font-size: 13px; color: #555; margin-bottom: 6px;"><span style="color:#6bb2c4;">✦</span> 將喜歡想購買的商品加入購物車</p>
-        <p style="font-size: 13px; color: #555; margin-bottom: 6px;"><span style="color:#6bb2c4;">✦</span> 點選前往結帳至購買明細，輸入資料後儲存明細</p>
-        <p style="font-size: 13px; color: #555; margin-bottom: 6px;"><span style="color:#6bb2c4;">✦</span> 將明細儲存下來並填寫表單及付款</p>
-        <p style="font-size: 13px; color: #555; margin-bottom: 16px;"><span style="color:#6bb2c4;">✦</span> 付款完成後才算是成功下單呦！</p>
-        <p style="font-size: 13px; color: #8d6e63; margin-bottom: 6px;">✨️✨ 希望大家逛ㄉ開心買ㄉ開心 ✨️✨</p>
+         <h2 class="page-title">購買方法</h2>
+         <div style="background-color: #fff; padding: 32px 20px; border-radius: 4px; margin-bottom: 20px; border: 1px solid var(--line); border-top: 3px solid var(--accent); text-align: center; line-height: 1.8;">
+        <p style="font-size: 13px; color: #555; margin-bottom: 6px;"><span style="color:var(--accent);">✦</span> 將喜歡想購買的商品加入購物車</p>
+        <p style="font-size: 13px; color: #555; margin-bottom: 6px;"><span style="color:var(--accent);">✦</span> 點選前往結帳至購買明細，輸入資料後儲存明細</p>
+        <p style="font-size: 13px; color: #555; margin-bottom: 6px;"><span style="color:var(--accent);">✦</span> 將明細儲存下來並填寫表單及付款</p>
+        <p style="font-size: 13px; color: #555; margin-bottom: 16px;"><span style="color:var(--accent);">✦</span> 付款完成後才算是成功下單呦！</p>
+        <p style="font-size: 13px; color: var(--accent); margin-bottom: 6px;">✨️✨ 希望大家逛ㄉ開心買ㄉ開心 ✨️✨</p>
         
         <div style="display: flex; justify-content: center; gap: 40px; margin-top: 28px;">
-            <a href="https://www.instagram.com/momo.oko._?igsh=aGlhM2NocHBwMTAy&utm_source=qr" target="_blank" style="color: #3e2723; font-size: 28px;">
+            <a href="https://www.instagram.com/momo.oko._?igsh=aGlhM2NocHBwMTAy&utm_source=qr" target="_blank" style="color: var(--text); font-size: 28px;">
                 <i class="fa-brands fa-instagram"></i>
             </a>
-            <a href="https://lin.ee/VE10qBb" target="_blank" style="color: #3e2723; font-size: 28px;">
+            <a href="https://lin.ee/VE10qBb" target="_blank" style="color: var(--text); font-size: 28px;">
                 <i class="fa-brands fa-line"></i>
             </a>
         </div>
     </div>
 </section>
+        <!-- 我的訂單（只顯示官網訂單 shop_orders） -->
+        <section id="view-orders" class="view-section" style="display: none; max-width: 640px;">
+            <h2 class="page-title">我的訂單</h2>
+            <p id="orders-member" class="page-sub"></p>
+            <div class="orders-tabs">
+                <button id="orders-tab-current" class="active" onclick="switchOrdersTab('current')">進行中</button>
+                <button id="orders-tab-history" onclick="switchOrdersTab('history')">歷史訂單</button>
+            </div>
+            <div id="my-orders-list"></div>
+        </section>
+
         <section id="view-notice" class="view-section" style="display: none;">
-    <h2 style="text-align: center; margin-bottom: 30px; font-size: 22px;">注意事項</h2>
+    <h2 class="page-title">注意事項</h2>
     <div id="notice-list"></div>
 </section>
     </main>
 
-    <footer style="background: #f5f0eb; border-top: 1px solid #e8e0d8; padding: 48px 20px 32px; text-align: center;">
-        <img src="https://raw.githubusercontent.com/irenetong126-hash/test123/main/momoko_logo_%E9%80%8F%E6%98%8E.png" style="width: 55px; height: 55px; border-radius: 50%; object-fit: cover; margin-bottom: 16px; background: #fff;">
-        <p style="font-size: 15px; letter-spacing: 0.15em; color: #3e2723; margin-bottom: 6px;">も も コ ・ も も 購</p>
-        <p style="font-size: 13px; color: #aaa; margin-bottom: 24px;">最奇怪ㄉ複合式小店</p>
-
-        <div style="display: flex; justify-content: center; align-items: center; gap: 0; margin-bottom: 20px;">
-            <a href="https://www.instagram.com/momo.oko._?igsh=aGlhM2NocHBwMTAy&utm_source=qr" target="_blank" style="font-size: 13px; color: #8d6e63; text-decoration: none; padding: 0 20px;">Instagram</a>
-            <span style="color: #ddd;">|</span>
-            <span onclick="showSection('how-to-buy')" style="font-size: 13px; color: #8d6e63; cursor: pointer; padding: 0 20px;">購買方法</span>
-            <span style="color: #ddd;">|</span>
-            <span onclick="showSection('notice')" style="font-size: 13px; color: #8d6e63; cursor: pointer; padding: 0 20px;">注意事項</span>
-        </div>
-
-        <div style="display: flex; justify-content: center; gap: 24px; margin-bottom: 32px;">
-            <a href="https://www.instagram.com/momo.oko._?igsh=aGlhM2NocHBwMTAy&utm_source=qr" target="_blank" style="color: #8d6e63; text-decoration: none;">
-                <i class="fa-brands fa-instagram" style="font-size: 16px;"></i>
-            </a>
-            <a href="https://lin.ee/VE10qBb" target="_blank" style="color: #8d6e63; text-decoration: none;">
-                <i class="fa-brands fa-line" style="font-size: 16px;"></i>
-            </a>
-            <a href="https://line.me/ti/g2/0IFXHEWfn9AoVkBSLmiRBBYi1N1hHcOhUH_S-A?utm_source=invitation&utm_medium=link_copy&utm_campaign=default" target="_blank" style="color: #8d6e63; text-decoration: none;">
-                <i class="fa-solid fa-users" style="font-size: 16px;"></i>
-            </a>
-        </div>
-
-        <p style="font-size: 11px; color: #ccc; letter-spacing: 0.05em;">© 2025 ももコ・もも購. All rights reserved.</p>
+    <footer class="site-footer">
+        <a href="https://www.instagram.com/momo.oko._?igsh=aGlhM2NocHBwMTAy&utm_source=qr" target="_blank">Instagram</a>
+        <span class="footer-sep"></span>
+        <a onclick="showSection('how-to-buy'); window.scrollTo(0,0);">購買方法</a>
+        <span class="footer-sep"></span>
+        <a onclick="showSection('notice'); window.scrollTo(0,0);">注意事項</a>
     </footer>
 
     <script>
@@ -479,13 +794,41 @@
         window._notices = [];
 
         // 等待 Auth 初始化完成
-        window._onAuthReady = function(user) {
-            isAdmin = !!user;
-            const btn = document.getElementById('admin-btn');
-            if (btn) btn.innerText = user ? "退出管理員" : "管理員登入";
+        // 管理員帳號：和代購系統一樣是 M000
+        const ADMIN_MEMBER_ID = 'M000';
+        let afterLogin = null; // 登入後要接著做的事（例如結帳）
+
+        window._onAuthReady = function(user, member) {
+            window._currentMember = member || null;
+            isAdmin = !!(member && member.memberId === ADMIN_MEMBER_ID);
+            updateMemberUI(member);
+            const cBtn = document.getElementById('carousel-edit-btn');
+            if (cBtn) cBtn.style.display = isAdmin ? 'block' : 'none';
+            renderMarquee();
             renderProducts();
             renderNotices();
+            if (member && afterLogin === 'checkout') { afterLogin = null; openCheckout(); }
+            if (member && afterLogin === 'orders') { afterLogin = null; showSection('orders'); }
         };
+
+        function updateMemberUI(member) {
+            const status = document.getElementById('member-status');
+            const btn = document.getElementById('member-btn');
+            if (!status || !btn) return;
+            const ordersLink = document.getElementById('my-orders-link');
+            if (ordersLink) ordersLink.style.display = member ? 'block' : 'none';
+            const shipLink = document.getElementById('ship-setting-link');
+            if (shipLink) shipLink.style.display = isAdmin ? 'block' : 'none';
+            if (member) {
+                status.innerHTML = `已登入<br><strong>${member.memberId}${member.name ? '　' + member.name : ''}</strong>${isAdmin ? '<br>（管理員）' : ''}`;
+                btn.innerText = '登出';
+                btn.classList.remove('filled');
+            } else {
+                status.innerText = '尚未登入會員';
+                btn.innerText = '會員登入';
+                btn.classList.add('filled');
+            }
+        }
 
         const defaultNotices = [
             { id: 'default1', title: '有關 🇯🇵 選物下單', body: '代購商品需先付清款項，下單後不接受取消與退換貨。日本商品流動快，如遇缺貨將全額退款。', order: 1 },
@@ -502,10 +845,10 @@
             if (!list) return;
             const notices = getNotices();
             list.innerHTML = notices.map(n => `
-                <div style="background:#f5f5f5; padding:25px; border-radius:15px; margin-bottom:20px; border-left:5px solid #ccc; position:relative;">
+                <div style="background:#fff; padding:25px; border-radius:4px; margin-bottom:20px; border:1px solid var(--line); border-left:3px solid var(--accent); position:relative;">
                     ${isAdmin ? `
                         <div style="position:absolute; top:12px; right:12px; display:flex; gap:6px;">
-                            <button onclick="openNoticeModal('${n.id}')" style="background:#3e2723; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; cursor:pointer;">編輯</button>
+                            <button onclick="openNoticeModal('${n.id}')" style="background:var(--text); color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; cursor:pointer;">編輯</button>
                             <button onclick="deleteNotice('${n.id}')" style="background:#d32f2f; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; cursor:pointer;">刪除</button>
                         </div>` : ''}
                     <h3 style="margin-bottom:10px; font-size:18px;">${n.title}</h3>
@@ -590,7 +933,7 @@
                      style="display:flex; align-items:center; gap:12px; padding:10px; border-bottom:1px solid #f5f5f5; cursor:pointer;">
                     <img src="${p.img.split(',')[0]}" style="width:44px; height:55px; object-fit:cover; border-radius:6px;">
                     <div>
-                        <div style="font-size:13px; font-weight:600; color:#3e2723;">${p.name}</div>
+                        <div style="font-size:13px; font-weight:600; color:var(--text);">${p.name}</div>
                         <div style="font-size:12px; color:#888;">NT$ ${p.price}${p.originalPrice ? ` <span style="text-decoration:line-through; color:#ccc; margin-left:4px;">NT$ ${p.originalPrice}</span>` : ''}</div>
                     </div>
                 </div>
@@ -606,33 +949,77 @@
             showSection('shop', '🇯🇵 選物');
         }
 
-        // 管理員：Firebase Auth 登入
-        async function adminAction() {
-            const { signInWithEmailAndPassword, signOut } = window._firebase;
-            const auth = window._auth;
-            if (isAdmin) {
-                await signOut(auth);
-                isAdmin = false;
-                document.getElementById('admin-btn').innerText = "管理員登入";
-                document.getElementById('carousel-edit-btn').style.display = 'none';
-                renderProducts();
-                renderNotices();
+        // 會員登入／登出（與代購系統共用帳號）
+        async function memberAction() {
+            if (window._currentMember) {
+                if (!confirm('確定要登出嗎？')) return;
+                await window._firebase.signOut(window._auth);
+                toggleNav(false);
+                if (document.getElementById('view-orders').style.display === 'block') showSection('home');
             } else {
-                const email = prompt("管理員 Email：");
-                if (!email) return;
-                const password = prompt("密碼：");
-                if (!password) return;
-                try {
-                    await signInWithEmailAndPassword(auth, email, password);
-                    isAdmin = true;
-                    document.getElementById('admin-btn').innerText = "退出管理員";
-                    document.getElementById('carousel-edit-btn').style.display = 'block';
-                    renderProducts();
-                    renderNotices();
-                } catch(e) {
-                    alert("登入失敗，請確認帳號密碼！");
-                }
+                toggleNav(false);
+                openLoginModal();
             }
+        }
+
+        function openLoginModal() {
+            document.getElementById('login-err').innerText = '';
+            document.getElementById('login-pwd').value = '';
+            document.getElementById('loginModal').style.display = 'flex';
+            setTimeout(() => document.getElementById('login-mid').focus(), 100);
+        }
+        function closeLoginModal() {
+            document.getElementById('loginModal').style.display = 'none';
+            afterLogin = null;
+        }
+
+        async function doMemberLogin() {
+            const mid = document.getElementById('login-mid').value.trim().toUpperCase();
+            const pwd = document.getElementById('login-pwd').value;
+            const err = document.getElementById('login-err');
+            const btn = document.getElementById('login-submit');
+            if (!mid || !pwd) { err.innerText = '請填寫會員編號與密碼'; return; }
+            btn.disabled = true; btn.innerText = '登入中…'; err.innerText = '';
+            try {
+                await window._firebase.signInWithEmailAndPassword(window._auth, mid.toLowerCase() + '@momoko.com', pwd);
+                document.getElementById('loginModal').style.display = 'none';
+            } catch (e) {
+                err.innerText = '會員編號或密碼錯誤，請確認後再試';
+            }
+            btn.disabled = false; btn.innerText = '登入';
+        }
+
+        // 建立一張商品卡片（商品列表和首頁新品共用）
+        function buildProductCard(p, showNewTag = false) {
+            const card = document.createElement('div');
+            card.className = 'product-card';
+            card.onclick = () => showDetail(p.id);
+
+            let adminBtns = '';
+            if(isAdmin) {
+                adminBtns = `
+                    <div style="position:absolute; top:8px; right:8px; z-index:10; display:flex; gap:5px;">
+                        <button onclick="event.stopPropagation(); openModal('${p.id}')" style="background:var(--text); color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:10px; cursor:pointer;">編輯</button>
+                        <button onclick="event.stopPropagation(); deleteProduct('${p.id}')" style="background:#d32f2f; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:10px; cursor:pointer;">刪除</button>
+                    </div>
+                `;
+            }
+
+            card.innerHTML = `
+                ${adminBtns}
+                <div class="img-container">
+                    <img src="${(p.img || '').split(',')[0]}" loading="lazy">
+                    ${showNewTag ? '<span class="new-tag">New</span>' : ''}
+                </div>
+                <div class="card-info">
+                    <div class="card-name">${p.name}</div>
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <div class="card-price">NT$ ${p.price}</div>
+                        ${p.originalPrice ? `<div style="font-size:11px; color:#aaa; text-decoration:line-through;">NT$ ${p.originalPrice}</div>` : ''}
+                    </div>
+                </div>
+            `;
+            return card;
         }
 
         function renderProducts() {
@@ -640,34 +1027,105 @@
             list.querySelectorAll('.product-card:not(#admin-add)').forEach(c => c.remove());
             const products = window._products || [];
             products.filter(p => (p.cat || '').includes(currentCategory)).forEach(p => {
-                const card = document.createElement('div');
-                card.className = 'product-card';
-                card.onclick = () => showDetail(p.id);
-                
-                let adminBtns = '';
-                if(isAdmin) {
-                    adminBtns = `
-                        <div style="position:absolute; top:8px; right:8px; z-index:10; display:flex; gap:5px;">
-                            <button onclick="event.stopPropagation(); openModal('${p.id}')" style="background:#3e2723; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:10px; cursor:pointer;">編輯</button>
-                            <button onclick="event.stopPropagation(); deleteProduct('${p.id}')" style="background:#d32f2f; color:#fff; border:none; padding:4px 8px; border-radius:4px; font-size:10px; cursor:pointer;">刪除</button>
-                        </div>
-                    `;
-                }
-
-                card.innerHTML = `
-                    ${adminBtns}
-                    <div class="img-container"><img src="${p.img.split(',')[0]}" loading="lazy"></div>
-                    <div class="card-info">
-                        <div class="card-name">${p.name}</div>
-                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                            <div class="card-price">NT$ ${p.price}</div>
-                            ${p.originalPrice ? `<div style="font-size:11px; color:#aaa; text-decoration:line-through;">NT$ ${p.originalPrice}</div>` : ''}
-                        </div>
-                    </div>
-                `;
-                list.insertBefore(card, document.getElementById('admin-add'));
+                list.insertBefore(buildProductCard(p), document.getElementById('admin-add'));
             });
             document.getElementById('admin-add').style.display = isAdmin ? "flex" : "none";
+            renderNewArrivals();
+        }
+
+        // 首頁「本期新品」：顯示管理員挑選的商品（依挑選順序）；還沒挑過的話，顯示最近更新的 8 件
+        const MAX_NEW = 8;
+        function renderNewArrivals() {
+            const box = document.getElementById('new-arrivals-list');
+            if (!box) return;
+            box.innerHTML = '';
+            const editBtn = document.getElementById('new-edit-btn');
+            if (editBtn) editBtn.style.display = isAdmin ? 'inline-block' : 'none';
+            const products = window._products || [];
+            let picks;
+            const ids = window._newArrivalIds;
+            if (ids && ids.length) {
+                picks = ids.map(id => products.find(p => p.id === id)).filter(Boolean).slice(0, MAX_NEW);
+            } else {
+                picks = products.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, MAX_NEW);
+            }
+            if (picks.length === 0) {
+                box.innerHTML = '<div class="new-empty">新品準備中，敬請期待 ✶</div>';
+                return;
+            }
+            picks.forEach(p => box.appendChild(buildProductCard(p, true)));
+        }
+
+        // ── 本期新品挑選（管理員） ──
+        let newPicks = [];
+        function openNewPicker() {
+            const products = window._products || [];
+            newPicks = (window._newArrivalIds || []).filter(id => products.some(p => p.id === id)).slice(0, MAX_NEW);
+            document.getElementById('new-picker-search').value = '';
+            document.getElementById('new-picker-cat').value = '';
+            document.getElementById('newPickerModal').style.display = 'flex';
+            renderNewPicker();
+        }
+        function closeNewPicker() { document.getElementById('newPickerModal').style.display = 'none'; }
+
+        function toggleNewPick(id) {
+            const i = newPicks.indexOf(id);
+            if (i !== -1) newPicks.splice(i, 1);
+            else if (newPicks.length >= MAX_NEW) return alert(`最多只能選 ${MAX_NEW} 樣喔！`);
+            else newPicks.push(id);
+            renderNewPicker();
+        }
+
+        function renderNewPicker() {
+            const products = window._products || [];
+            const firstImg = p => (p.img || '').split(',')[0].trim();
+            document.getElementById('new-picker-count').innerText = `已選 ${newPicks.length} / ${MAX_NEW}`;
+            // 已選清單（依順序）
+            const sel = document.getElementById('new-picker-selected');
+            sel.innerHTML = newPicks.length
+                ? newPicks.map((id, i) => {
+                    const p = products.find(x => x.id === id);
+                    return `<div class="ps-item" title="${escapeHtml(p?.name || '')}">
+                        <img src="${escapeHtml(p ? firstImg(p) : '')}" alt="">
+                        <span class="ps-no">${i + 1}</span>
+                        <button type="button" class="ps-x" onclick="toggleNewPick('${id}')">✕</button>
+                    </div>`;
+                }).join('')
+                : '<span class="ps-empty">還沒選商品，從下面勾選（勾選順序就是首頁的排列順序）</span>';
+            // 全部商品列表
+            const kw = document.getElementById('new-picker-search').value.trim().toLowerCase();
+            const cat = document.getElementById('new-picker-cat').value;
+            const list = products
+                .filter(p => !kw || (p.name || '').toLowerCase().includes(kw))
+                .filter(p => !cat || (p.cat || '').includes(cat))
+                .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            const box = document.getElementById('new-picker-list');
+            if (!list.length) { box.innerHTML = '<p style="text-align:center; color:#aaa; font-size:13px; padding:30px 0;">找不到商品</p>'; return; }
+            const full = newPicks.length >= MAX_NEW;
+            box.innerHTML = list.map(p => {
+                const checked = newPicks.includes(p.id);
+                const disabled = full && !checked;
+                return `<label class="pk-row${disabled ? ' disabled' : ''}">
+                    <input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="toggleNewPick('${p.id}')">
+                    <img src="${escapeHtml(firstImg(p))}" alt="">
+                    <div>
+                        <div class="pk-name">${escapeHtml(p.name || '')}</div>
+                        <div class="pk-meta">NT$ ${escapeHtml(p.price || '')}　${escapeHtml((p.cat || '').replace('🇯🇵 選物 | ', '選物・'))}</div>
+                    </div>
+                </label>`;
+            }).join('');
+        }
+
+        async function saveNewPicks() {
+            const { setDoc, doc } = window._firebase;
+            try {
+                await setDoc(doc(window._db, 'momoko_settings', 'home_new_arrivals'), { ids: newPicks.slice(0, MAX_NEW), updatedAt: Date.now() });
+                window._newArrivalIds = newPicks.slice(0, MAX_NEW);
+                renderNewArrivals();
+                closeNewPicker();
+            } catch (e) {
+                alert('儲存失敗：' + e.message);
+            }
         }
 
         /* ── 分類選擇輔助函式 ── */
@@ -675,12 +1133,12 @@
             // 重設所有大分類按鈕樣式
             ['btn-cat-jp','btn-cat-used','btn-cat-hook'].forEach(id => {
                 const btn = document.getElementById(id);
-                if(btn){ btn.style.background='#fff'; btn.style.color='inherit'; btn.style.borderColor='#8d6e63'; }
+                if(btn){ btn.style.background='#fff'; btn.style.color='inherit'; btn.style.borderColor='var(--accent)'; }
             });
             // 高亮選中的按鈕
             const map = {'🇯🇵 選物':'btn-cat-jp','二手衣':'btn-cat-used','勾來勾去':'btn-cat-hook'};
             const btn = document.getElementById(map[cat]);
-            if(btn){ btn.style.background='#3e2723'; btn.style.color='white'; btn.style.borderColor='#3e2723'; }
+            if(btn){ btn.style.background='var(--text)'; btn.style.color='white'; btn.style.borderColor='var(--text)'; }
 
             // 如果是「🇯🇵 選物」，顯示子分類區；否則直接設定 cat 並隱藏
             const subGroup = document.getElementById('sub-cat-group');
@@ -716,7 +1174,7 @@
                 '🇯🇵 選物 | Goods': 'Goods'
             };
             const b = document.getElementById('btn-sub-' + idMap[fullCat]);
-            if(b){ b.style.background='#3e2723'; b.style.color='white'; b.style.borderColor='#3e2723'; }
+            if(b){ b.style.background='var(--text)'; b.style.color='white'; b.style.borderColor='var(--text)'; }
             document.getElementById('form-cat').value = fullCat;
             setCatDisplay(fullCat);
         }
@@ -745,7 +1203,7 @@
         function resetModalCat() {
             ['btn-cat-jp','btn-cat-used','btn-cat-hook'].forEach(id => {
                 const btn = document.getElementById(id);
-                if(btn){ btn.style.background='#fff'; btn.style.color='inherit'; btn.style.borderColor='#8d6e63'; }
+                if(btn){ btn.style.background='#fff'; btn.style.color='inherit'; btn.style.borderColor='var(--accent)'; }
             });
             ['btn-sub-clothing','btn-sub-accessories','btn-sub-goods'].forEach(id => {
                 const b = document.getElementById(id);
@@ -762,37 +1220,185 @@
             if (id) {
                 const p = (window._products || []).find(i => i.id === id);
                 document.getElementById('edit-id').value = p.id;
-                document.getElementById('form-img').value = p.img;
+                specImgMap = { ...(p.specImgs || {}) };
+                setProdImgs((p.img || '').split(',').map(t => t.trim()).filter(Boolean));
                 document.getElementById('form-name').value = p.name;
                 document.getElementById('form-price').value = p.price;
                 document.getElementById('form-original-price').value = p.originalPrice || "";
                 document.getElementById('form-colors').value = p.colors || "";
                 document.getElementById('form-sizes').value = p.sizes || "";
                 document.getElementById('form-desc').value = p.desc || "";
+                renderSpecImgMap();
                 initModalCat(p.cat);
             } else {
                 document.getElementById('edit-id').value = "";
-                document.querySelectorAll('#productModal input:not([type=hidden]), #productModal textarea').forEach(i => i.value = "");
+                document.querySelectorAll('#productModal input:not([type=hidden]):not([type=checkbox]), #productModal textarea').forEach(i => i.value = "");
+                specImgMap = {};
+                setProdImgs([]);
                 resetModalCat();
                 if(currentCategory) initModalCat(currentCategory);
             }
         }
 
+        // ── 商品圖片：本機上傳（存到 Firebase Storage）＋貼網址 ──
+        let prodImgs = [];
+        let imgUploading = false;
+        const MAX_IMGS = 15;
+
+        function setProdImgs(list) {
+            prodImgs = list.slice(0, MAX_IMGS);
+            document.getElementById('img-upload-status').innerText = '';
+            document.getElementById('img-url-row').style.display = 'none';
+            renderImgThumbs();
+        }
+
+        function renderImgThumbs() {
+            const box = document.getElementById('img-thumbs');
+            document.getElementById('form-img').value = prodImgs.join(',');
+            renderSpecImgMap();
+            if (!prodImgs.length) { box.innerHTML = '<div class="img-thumbs-empty">還沒有圖片</div>'; return; }
+            box.innerHTML = prodImgs.map((src, i) => `
+                <div class="img-thumb">
+                    <img src="${src}" alt="">
+                    ${i === 0 ? '<span class="cover-tag">封面</span>' : `<button type="button" class="t-btn t-cover" title="設為封面" onclick="setCoverImg(${i})">★</button>`}
+                    <button type="button" class="t-btn t-del" title="移除" onclick="removeProdImg(${i})">✕</button>
+                </div>`).join('');
+        }
+
+        function removeProdImg(i) { prodImgs.splice(i, 1); renderImgThumbs(); }
+        function setCoverImg(i) { const [img] = prodImgs.splice(i, 1); prodImgs.unshift(img); renderImgThumbs(); }
+
+        function toggleImgUrl() {
+            const row = document.getElementById('img-url-row');
+            row.style.display = row.style.display === 'flex' ? 'none' : 'flex';
+            if (row.style.display === 'flex') document.getElementById('img-url-input').focus();
+        }
+        function addImgUrl() {
+            const input = document.getElementById('img-url-input');
+            const urls = input.value.split(',').map(t => t.trim()).filter(Boolean);
+            if (!urls.length) return;
+            if (prodImgs.length + urls.length > MAX_IMGS) return alert(`最多 ${MAX_IMGS} 張圖片喔！`);
+            prodImgs.push(...urls);
+            input.value = '';
+            renderImgThumbs();
+        }
+
+        // 上傳前先壓縮：長邊最多 1600px、JPEG 品質 0.85（手機原圖動輒好幾 MB，壓完網站會快很多）
+        function compressImage(file, maxSide = 1600, quality = 0.85) {
+            return new Promise((resolve) => {
+                const url = URL.createObjectURL(file);
+                const img = new Image();
+                img.onload = () => {
+                    const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.round(img.width * scale);
+                    canvas.height = Math.round(img.height * scale);
+                    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                    URL.revokeObjectURL(url);
+                    canvas.toBlob(blob => resolve(blob || file), 'image/jpeg', quality);
+                };
+                img.onerror = () => { URL.revokeObjectURL(url); resolve(file); }; // 讀不了就傳原檔
+                img.src = url;
+            });
+        }
+
+        // 共用：壓縮後上傳到 Firebase Storage，每傳完一張呼叫 onUrl(網址)
+        async function uploadImagesToStorage(files, { prefix, statusEl, maxSide = 1600, onUrl }) {
+            const { getStorage, ref, uploadBytes, getDownloadURL } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js');
+            const { getApp } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
+            const storage = getStorage(getApp());
+            for (let i = 0; i < files.length; i++) {
+                if (statusEl) statusEl.innerText = `上傳中… ${i + 1} / ${files.length}`;
+                const blob = await compressImage(files[i], maxSide);
+                const ext = blob.type === 'image/jpeg' ? 'jpg' : (files[i].name.split('.').pop() || 'jpg');
+                const path = `products/${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+                const snap = await uploadBytes(ref(storage, path), blob, { contentType: blob.type || files[i].type });
+                onUrl(await getDownloadURL(snap.ref));
+            }
+            if (statusEl) statusEl.innerText = `✅ 已上傳 ${files.length} 張`;
+        }
+
+        async function uploadProductImgs(input) {
+            const files = [...input.files];
+            input.value = '';
+            if (!files.length) return;
+            if (prodImgs.length + files.length > MAX_IMGS) return alert(`最多 ${MAX_IMGS} 張圖片喔！`);
+            const status = document.getElementById('img-upload-status');
+            imgUploading = true;
+            try {
+                await uploadImagesToStorage(files, { prefix: 'site', statusEl: status, onUrl: url => { prodImgs.push(url); renderImgThumbs(); } });
+            } catch (e) {
+                console.error('圖片上傳失敗：', e);
+                status.innerText = '';
+                alert('圖片上傳失敗：' + (e.message || e.code));
+            }
+            imgUploading = false;
+        }
+
+        // ── 規格對應照片（存成 { 'color:米白': 圖片網址, 'size:M': 圖片網址 }） ──
+        let specImgMap = {};
+        const splitList = v => (v || '').split(',').map(t => t.trim()).filter(Boolean);
+
+        function currentSpecKeys() {
+            return [
+                ...splitList(document.getElementById('form-colors').value).map(v => ({ key: 'color:' + v, type: '顏色', val: v })),
+                ...splitList(document.getElementById('form-sizes').value).map(v => ({ key: 'size:' + v, type: '尺寸', val: v }))
+            ];
+        }
+
+        function renderSpecImgMap() {
+            const group = document.getElementById('spec-img-group');
+            const box = document.getElementById('spec-img-map');
+            if (!group || !box) return;
+            const specs = currentSpecKeys();
+            if (!specs.length) { group.style.display = 'none'; return; }
+            group.style.display = 'block';
+            if (!prodImgs.length) { box.innerHTML = '<p style="font-size:12px; color:#aaa; padding:10px 0;">先上傳商品圖片，就能幫每個規格指定照片</p>'; return; }
+            box.innerHTML = specs.map(sp => {
+                const cur = prodImgs.includes(specImgMap[sp.key]) ? specImgMap[sp.key] : '';
+                const keyArg = encodeURIComponent(sp.key);
+                return `<div class="sim-row">
+                    <div class="sim-name"><small>${sp.type}</small>${escapeHtml(sp.val)}</div>
+                    <div class="sim-opts">
+                        <button type="button" class="sim-opt none ${cur ? '' : 'sel'}" onclick="setSpecImg('${keyArg}', -1)">不指定</button>
+                        ${prodImgs.map((src, i) => `<button type="button" class="sim-opt ${cur === src ? 'sel' : ''}" onclick="setSpecImg('${keyArg}', ${i})"><img src="${escapeHtml(src)}" alt=""><span class="sim-no">${i + 1}</span></button>`).join('')}
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        function setSpecImg(encodedKey, idx) {
+            const key = decodeURIComponent(encodedKey);
+            if (idx < 0) delete specImgMap[key];
+            else specImgMap[key] = prodImgs[idx];
+            renderSpecImgMap();
+        }
+
+        // 只保留目前還存在的規格、且照片還在商品圖片裡的對應
+        function cleanSpecImgMap() {
+            const keys = currentSpecKeys().map(s => s.key);
+            const out = {};
+            keys.forEach(k => { if (specImgMap[k] && prodImgs.includes(specImgMap[k])) out[k] = specImgMap[k]; });
+            return out;
+        }
+
         function closeModal() { document.getElementById('productModal').style.display = 'none'; }
 
         async function saveProduct() {
+            if (imgUploading) return alert('圖片還在上傳中，請稍等一下喔！');
             const catVal = document.getElementById('form-cat').value;
             if(!catVal) return alert("請選擇商品分類喔！");
             const id = document.getElementById('edit-id').value;
             const data = {
                 cat: catVal,
-                img: document.getElementById('form-img').value,
+                img: prodImgs.join(','),
                 name: document.getElementById('form-name').value,
                 price: document.getElementById('form-price').value,
                 originalPrice: document.getElementById('form-original-price').value,
                 colors: document.getElementById('form-colors').value,
                 sizes: document.getElementById('form-sizes').value,
                 desc: document.getElementById('form-desc').value,
+                specImgs: cleanSpecImgMap(),
                 updatedAt: Date.now()
             };
             const { collection, addDoc, setDoc, doc } = window._firebase;
@@ -833,16 +1439,16 @@
             detailSec.style.display = 'block';
             
             const imgs = p.img.split(',').map(s => s.trim());
-            const colorOpt = p.colors ? p.colors.split(',').map(c => `<option value="${c.trim()}">${c.trim()}</option>`).join('') : '';
-            const sizeOpt = p.sizes ? p.sizes.split(',').map(s => `<option value="${s.trim()}">${s.trim()}</option>`).join('') : '';
+            const colorOpt = p.colors ? '<option value="">請選擇顏色</option>' + p.colors.split(',').map(c => `<option value="${c.trim()}">${c.trim()}</option>`).join('') : '';
+            const sizeOpt = p.sizes ? '<option value="">請選擇尺寸</option>' + p.sizes.split(',').map(s => `<option value="${s.trim()}">${s.trim()}</option>`).join('') : '';
 
             const thumbs = imgs.length > 1 ? `
                 <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
                     ${imgs.map((src, i) => `
-                        <img src="${src}" 
-                             onclick="document.getElementById('main-detail-img').src='${src}'; document.querySelectorAll('.thumb-img').forEach(t=>t.style.borderColor='#eee'); this.style.borderColor='#3e2723';"
+                        <img src="${src}" data-src="${src}"
+                             onclick="setDetailImg(this.dataset.src)"
                              class="thumb-img"
-                             style="width:60px; height:75px; object-fit:cover; border-radius:6px; cursor:pointer; border:2px solid ${i===0?'#3e2723':'#eee'};">
+                             style="width:60px; height:75px; object-fit:cover; border-radius:6px; cursor:pointer; border:2px solid ${i===0?'var(--text)':'#eee'};">
                     `).join('')}
                 </div>` : '';
 
@@ -857,8 +1463,8 @@
                         <h2 style="font-size:24px;">${p.name}</h2>
                         <div style="font-size:22px; font-weight:700; margin:15px 0;">NT$ ${p.price}</div>
                         
-                        ${p.colors ? `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">顏色</label><select id="sel-color" style="width:100%; padding:10px; border:1px solid #ddd; border-radius:5px;">${colorOpt}</select></div>` : `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">顏色</label><p style="font-size:14px; color:#aaa;">無指定顏色</p></div>`}
-                        ${p.sizes ? `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">尺寸</label><select id="sel-size" style="width:100%; padding:10px; border:1px solid #ddd; border-radius:5px;">${sizeOpt}</select></div>` : `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">尺寸</label><p style="font-size:14px; color:#aaa;">無指定尺寸</p></div>`}
+                        ${p.colors ? `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">顏色</label><select id="sel-color" onchange="onSpecChange('${p.id}', 'color', this.value)" style="width:100%; padding:10px; border:1px solid #ddd; border-radius:5px;">${colorOpt}</select></div>` : `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">顏色</label><p style="font-size:14px; color:#aaa;">無指定顏色</p></div>`}
+                        ${p.sizes ? `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">尺寸</label><select id="sel-size" onchange="onSpecChange('${p.id}', 'size', this.value)" style="width:100%; padding:10px; border:1px solid #ddd; border-radius:5px;">${sizeOpt}</select></div>` : `<div style="margin-bottom:15px;"><label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">尺寸</label><p style="font-size:14px; color:#aaa;">無指定尺寸</p></div>`}
                         
                         <div style="margin-bottom:25px;">
                             <label style="font-size:13px; font-weight:700; display:block; margin-bottom:5px;">件數</label>
@@ -877,13 +1483,39 @@
             window.scrollTo(0,0);
         }
 
+        // 切換商品主圖（縮圖點擊、規格切換共用）
+        function setDetailImg(src) {
+            const main = document.getElementById('main-detail-img');
+            if (!main || !src) return;
+            main.src = src;
+            document.querySelectorAll('.thumb-img').forEach(t => t.style.borderColor = t.dataset.src === src ? 'var(--text)' : '#eee');
+        }
+
+        // 選規格時跳到對應照片
+        function onSpecChange(pid, type, val) {
+            const p = (window._products || []).find(i => i.id === pid);
+            const src = p && p.specImgs && val ? p.specImgs[type + ':' + val] : '';
+            if (src) setDetailImg(src);
+        }
+
+        // 這個規格組合對應的照片（顏色優先，其次尺寸），沒有就用封面
+        function specImgFor(p, color, size) {
+            const m = p.specImgs || {};
+            return (color && m['color:' + color]) || (size && m['size:' + size]) || p.img.split(',')[0].trim();
+        }
+
         function addToCart(pid) {
             const p = (window._products || []).find(i => i.id === pid);
+            const colorSel = document.getElementById('sel-color');
+            const sizeSel = document.getElementById('sel-size');
+            if (colorSel && !colorSel.value) return alert('請選擇顏色喔！');
+            if (sizeSel && !sizeSel.value) return alert('請選擇尺寸喔！');
             cart.push({
                 cartId: Date.now(),
+                prodId: p.id,
                 name: p.name,
                 price: parseInt(p.price),
-                img: p.img.split(',')[0].trim(),
+                img: specImgFor(p, colorSel?.value, sizeSel?.value),
                 color: document.getElementById('sel-color')?.value || '',
                 size: document.getElementById('sel-size')?.value || '',
                 qty: parseInt(document.getElementById('qty-val').value)
@@ -908,10 +1540,21 @@
                     </div>`;
             });
             document.getElementById('cart-total').innerText = `NT$ ${total}`;
+            renderShipHint(total);
         }
 
         function openCheckout() {
             if(cart.length === 0) return alert("購物車是空的喔！");
+            const m = window._currentMember;
+            if (!m) {
+                afterLogin = 'checkout';
+                toggleCart(false);
+                openLoginModal();
+                return;
+            }
+            prefillBuyerInfo(m);
+            document.getElementById('receipt-member').innerText = `會員 ${m.memberId}`;
+            document.getElementById('receipt-order-no').innerText = '';
             document.getElementById('checkout-overlay').style.display = "block";
             const list = document.getElementById('checkout-items-list'); list.innerHTML = '';
             let total = 0;
@@ -929,17 +1572,33 @@
                         </div>
                     </div>`;
             });
-            // 運費
+            // 運費（滿額免運）
+            const ship = getShipping(total);
             list.innerHTML += `
                 <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-top:1px dashed #eee; margin-top:8px; font-size:13px; color:#888;">
-                    <span>7-11 店到店運費</span>
-                    <span>NT$ 60</span>
+                    <span>7-11 店到店運費${ship.free ? `<span style="color:var(--accent); margin-left:6px;">滿 $${ship.freeOver} 免運</span>` : ''}</span>
+                    <span>${ship.free ? `<s style="color:#bbb; margin-right:6px;">NT$ ${ship.baseFee}</s>NT$ 0` : `NT$ ${ship.fee}`}</span>
                 </div>`;
-            document.getElementById('checkout-final-total').innerText = `NT$ ${total + 60}`;
+            document.getElementById('checkout-final-total').innerText = `NT$ ${total + ship.fee}`;
             toggleCart(false);
         }
 
-        function exportToPng() {
+        // 依會員資料自動帶入（7-11 門市與 Email 會記住上一次填的）
+        function prefillBuyerInfo(m) {
+            let saved = {};
+            try { saved = JSON.parse(localStorage.getItem('momoko_buyer_' + m.memberId) || '{}'); } catch (e) {}
+            const fill = (id, val) => { const el = document.getElementById(id); if (el && !el.value && val) el.value = val; };
+            fill('buyer-name', m.name);
+            fill('buyer-phone', m.phone);
+            fill('buyer-store-name', m.shopStoreName || saved.storeName);
+            fill('buyer-store-id', m.shopStoreId || saved.storeId);
+            fill('buyer-email', m.shopEmail || saved.email);
+            fill('buyer-id', m.lineNick || saved.contactId);
+        }
+
+        async function exportToPng() {
+            const m = window._currentMember;
+            if (!m) { closeCheckout(); afterLogin = 'checkout'; return openLoginModal(); }
             const nv = document.getElementById('buyer-name').value.trim();
             const pv = document.getElementById('buyer-phone').value.trim();
             const snv = document.getElementById('buyer-store-name').value.trim();
@@ -947,6 +1606,51 @@
             const ev = document.getElementById('buyer-email').value.trim();
             const iv = document.getElementById('buyer-id').value.trim();
             if(!nv || !pv || !snv || !siv || !ev || !iv) return alert("請填寫所有購買人資訊喔！");
+
+            // 先把訂單存進 shop_orders（代購後台「🏪 官網」分頁會看到）
+            const exportBtn = document.getElementById('export-btn');
+            if (exportBtn) { exportBtn.disabled = true; exportBtn.innerText = '訂單送出中…'; }
+            const { collection, setDoc, doc, serverTimestamp } = window._firebase;
+            const subtotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
+            const shipping = getShipping(subtotal).fee;
+            const orderData = {
+                source: '官網',
+                memberId: m.memberId,
+                memberName: nv,
+                phone: pv,
+                lineNick: m.lineNick || '',
+                contactId: iv,
+                email: ev,
+                storeName: snv,
+                storeId: siv,
+                items: cart.map(i => ({ prodId: i.prodId || '', name: i.name, img: i.img, color: i.color || '', size: i.size || '', qty: i.qty, unitPrice: i.price, price: i.price * i.qty })),
+                subtotal, shipping, total: subtotal + shipping,
+                status: '待確認',
+                payStatus: '未付款',
+                createdAt: serverTimestamp()
+            };
+            let orderNo = '';
+            try {
+                const ref = doc(collection(window._db, 'shop_orders')); // 先產生訂單 ID
+                orderNo = m.memberId + '-' + ref.id.slice(-4).toUpperCase();
+                await setDoc(ref, { ...orderData, orderNo });
+            } catch (e) {
+                if (exportBtn) { exportBtn.disabled = false; exportBtn.innerText = '確認並下載明細'; }
+                return alert('訂單送出失敗，請稍後再試或私訊 ももコ！\n' + (e.message || ''));
+            }
+            document.getElementById('receipt-order-no').innerText = '訂單編號 ' + orderNo;
+
+            // 記住這次填的門市／Email，下次自動帶入
+            const buyerSaved = { storeName: snv, storeId: siv, email: ev, contactId: iv };
+            try { localStorage.setItem('momoko_buyer_' + m.memberId, JSON.stringify(buyerSaved)); } catch (e) {}
+            setDoc(doc(window._db, 'members', m.memberId), { shopStoreName: snv, shopStoreId: siv, shopEmail: ev }, { merge: true })
+                .then(() => Object.assign(m, { shopStoreName: snv, shopStoreId: siv, shopEmail: ev }))
+                .catch(() => {});
+
+            // 清空購物車
+            cart = [];
+            localStorage.setItem('momoko_cart', JSON.stringify(cart));
+            updateBadge();
 
             document.getElementById('text-name').innerText = nv;
             document.getElementById('text-phone').innerText = pv;
@@ -972,6 +1676,9 @@
                 receiptImgs.forEach(img => img.style.visibility = 'visible');
                 document.getElementById('checkout-overlay').style.display = 'none';
                 document.getElementById('payment-overlay').style.display = 'block';
+                const pNo = document.getElementById('payment-order-no');
+                if (pNo) pNo.innerText = orderNo;
+                if (exportBtn) { exportBtn.disabled = false; exportBtn.innerText = '確認並下載明細'; }
                 window.scrollTo(0, 0);
             }
 
@@ -984,7 +1691,7 @@
                 allowTaint: false
             }).then(canvas => {
                 const link = document.createElement('a');
-                link.download = `momoko_receipt_${nv}.png`;
+                link.download = `momoko_receipt_${orderNo || nv}.png`;
                 link.href = canvas.toDataURL("image/png");
                 link.click();
                 setTimeout(goToPayment, 800);
@@ -1012,13 +1719,15 @@
             document.getElementById('view-shop').style.display = s==='shop'?'block':'none'; 
             document.getElementById('view-how-to-buy').style.display = s==='how-to-buy'?'block':'none';
             document.getElementById('view-notice').style.display = s==='notice'?'block':'none';
+            document.getElementById('view-orders').style.display = s==='orders'?'block':'none';
             if(s==='notice') renderNotices();
+            if(s==='orders') loadMyOrders();
             document.getElementById('view-detail').style.display='none'; 
             if(s==='shop'){ 
                 currentCategory=c;
                 const titleMap = {
                     '二手衣': 'ももコ｜二手衣',
-                    '🇯🇵 選物': 'ももコ｜🇯🇵 日本選物',
+                    '🇯🇵 選物': 'All',
                     '🇯🇵 選物 | Tops': 'Tops',
                     '🇯🇵 選物 | Bottoms': 'Bottoms',
                     '🇯🇵 選物 | Outer': 'Outer',
@@ -1029,72 +1738,343 @@
                     '🇯🇵 選物 | Goods': 'Goods',
                     '勾來勾去': 'ももコ｜🧶 勾來勾去',
                 };
-                document.getElementById('current-cat').innerText = titleMap[c] || c; 
+                document.getElementById('current-cat').innerText = titleMap[c] || c || '全部商品'; 
                 document.getElementById('used-clothes-banner').style.display = c==='二手衣' ? 'block' : 'none';
                 renderProducts(); 
             } 
         }
 
-        // 首頁輪播
-        let carouselIndex = 0;
-        let carouselImgs = [
+        // ── 我的訂單（官網訂單） ──
+        let myOrders = [];
+        let ordersTab = 'current';
+        const HISTORY_STATUS = ['已寄出', '已取消'];
+
+        async function loadMyOrders() {
+            const m = window._currentMember;
+            const list = document.getElementById('my-orders-list');
+            if (!m) {
+                showSection('home');
+                afterLogin = 'orders';
+                openLoginModal();
+                return;
+            }
+            document.getElementById('orders-member').innerText = `${m.memberId}${m.name ? '　' + m.name : ''}`;
+            list.innerHTML = '<div class="orders-empty">載入中…</div>';
+            try {
+                const { collection, getDocs, query, where } = window._firebase;
+                const snap = await getDocs(query(collection(window._db, 'shop_orders'), where('memberId', '==', m.memberId)));
+                myOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+                    .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+                renderMyOrders();
+            } catch (e) {
+                console.error('讀取訂單失敗：', e);
+                list.innerHTML = '<div class="orders-empty">訂單讀取失敗，請稍後再試<br>或私訊 ももコ 詢問</div>';
+            }
+        }
+
+        function switchOrdersTab(tab) {
+            ordersTab = tab;
+            document.getElementById('orders-tab-current').classList.toggle('active', tab === 'current');
+            document.getElementById('orders-tab-history').classList.toggle('active', tab === 'history');
+            renderMyOrders();
+        }
+
+        function renderMyOrders() {
+            const list = document.getElementById('my-orders-list');
+            const orders = myOrders.filter(o => ordersTab === 'history'
+                ? HISTORY_STATUS.includes(o.status)
+                : !HISTORY_STATUS.includes(o.status));
+            if (!orders.length) {
+                list.innerHTML = ordersTab === 'history'
+                    ? '<div class="orders-empty">還沒有歷史訂單</div>'
+                    : '<div class="orders-empty">目前沒有進行中的訂單<br><span style="color:var(--accent); cursor:pointer;" onclick="showSection(\'shop\', \'\')">去逛逛 →</span></div>';
+                return;
+            }
+            list.innerHTML = orders.map(o => {
+                const status = o.status || '待確認';
+                const paid = o.payStatus === '已付款';
+                const stCls = status === '已寄出' ? 'done' : status === '已取消' ? 'cancel' : '';
+                const date = o.createdAt?.toDate?.()?.toLocaleDateString('zh-TW') || '';
+                const items = (o.items || []).map(i => `
+                    <div class="my-order-item">
+                        <img src="${escapeHtml(i.img || '')}" alt="" onerror="this.style.visibility='hidden'">
+                        <div>
+                            <div class="nm">${escapeHtml(i.name || '')}</div>
+                            <div class="sp">${[[i.color, i.size].filter(Boolean).map(escapeHtml).join(' / '), '× ' + i.qty].filter(Boolean).join('　')}</div>
+                        </div>
+                        <div class="pr">NT$ ${(i.price || 0).toLocaleString()}</div>
+                    </div>`).join('');
+                return `
+                    <div class="my-order">
+                        <div class="my-order-hd">
+                            <div>
+                                <div class="my-order-no">${escapeHtml(o.orderNo || o.id.slice(-6))}</div>
+                                <div class="my-order-date">${date}</div>
+                            </div>
+                            <div class="my-order-badges">
+                                <span class="badge st ${stCls}">${status}</span>
+                                ${status !== '已取消' ? `<span class="badge pay ${paid ? 'paid' : ''}">${paid ? '已付款' : '未付款'}</span>` : ''}
+                            </div>
+                        </div>
+                        ${items}
+                        <div class="my-order-ft">
+                            <div>商品 NT$ ${(o.subtotal || 0).toLocaleString()}　＋　運費 NT$ ${(o.shipping || 0).toLocaleString()}</div>
+                            <div class="total"><span>合計</span><strong>NT$ ${(o.total || 0).toLocaleString()}</strong></div>
+                            <div>寄送：7-11 ${escapeHtml(o.storeName || '-')}（${escapeHtml(o.storeId || '-')}）</div>
+                        </div>
+                    </div>`;
+            }).join('');
+        }
+
+        // ── 運費／滿額免運（設定存在 momoko_settings/site_shipping） ──
+        const DEFAULT_SHIP_FEE = 60;
+        function getShipSetting() {
+            const d = window._shipping || {};
+            return {
+                fee: Number.isFinite(d.fee) ? d.fee : DEFAULT_SHIP_FEE,
+                freeOver: Number.isFinite(d.freeOver) ? d.freeOver : 0
+            };
+        }
+        function getShipping(subtotal) {
+            const { fee, freeOver } = getShipSetting();
+            const free = freeOver > 0 && subtotal >= freeOver;
+            return { fee: free ? 0 : fee, baseFee: fee, free, freeOver, remaining: freeOver > 0 ? Math.max(0, freeOver - subtotal) : null };
+        }
+        function renderShipHint(subtotal) {
+            const el = document.getElementById('cart-ship-hint');
+            if (!el) return;
+            const s = getShipping(subtotal);
+            if (!cart.length || !s.freeOver) { el.innerHTML = cart.length ? `運費 NT$ ${s.baseFee}（7-11 店到店）` : ''; return; }
+            const pct = Math.min(100, Math.round(subtotal / s.freeOver * 100));
+            el.innerHTML = (s.free
+                ? `🎉 已達 <strong>滿 $${s.freeOver} 免運</strong>！`
+                : `再買 <strong>NT$ ${s.remaining}</strong> 就免運（滿 $${s.freeOver}）`)
+                + `<div class="ship-bar"><span style="width:${pct}%"></span></div>`;
+        }
+        function openShipModal() {
+            const { fee, freeOver } = getShipSetting();
+            document.getElementById('ship-fee').value = fee;
+            document.getElementById('ship-free-over').value = freeOver || '';
+            document.getElementById('shipModal').style.display = 'flex';
+        }
+        function closeShipModal() { document.getElementById('shipModal').style.display = 'none'; }
+        async function saveShipping() {
+            const fee = parseInt(document.getElementById('ship-fee').value, 10);
+            const freeOver = parseInt(document.getElementById('ship-free-over').value, 10) || 0;
+            if (!Number.isFinite(fee) || fee < 0) return alert('請填寫運費金額喔！');
+            if (freeOver < 0) return alert('免運門檻不能是負數喔！');
+            const { setDoc, doc } = window._firebase;
+            try {
+                await setDoc(doc(window._db, 'momoko_settings', 'site_shipping'), { fee, freeOver, updatedAt: Date.now() });
+                window._shipping = { fee, freeOver };
+                renderCart();
+                closeShipModal();
+            } catch (e) {
+                alert('儲存失敗：' + e.message);
+            }
+        }
+
+        // ── 跑馬燈 ──
+        const DEFAULT_MARQUEE = ['歡迎來到 ももコ・もも購', '開心逛u 開心買u'];
+        const MARQUEE_SPEED = { slow: 7, normal: 5, fast: 3 }; // 每則訊息約幾秒
+
+        function getMarqueeData() {
+            const d = window._marquee;
+            if (d && Array.isArray(d.msgs)) return { msgs: d.msgs, speed: d.speed || 'normal' };
+            return { msgs: DEFAULT_MARQUEE, speed: 'normal' };
+        }
+
+        function renderMarquee() {
+            const bar = document.getElementById('marquee-bar');
+            const track = document.getElementById('marquee-track');
+            const editBtn = document.getElementById('marquee-edit-btn');
+            if (!bar || !track) return;
+            const { msgs, speed } = getMarqueeData();
+            const list = msgs.filter(m => m && m.trim());
+            if (editBtn) editBtn.style.display = isAdmin ? 'block' : 'none';
+            // 沒有訊息：一般人看不到跑馬燈；管理員保留一條空白列方便編輯
+            if (!list.length && !isAdmin) {
+                bar.style.display = 'none';
+                document.documentElement.style.setProperty('--bar-h', '0px');
+                return;
+            }
+            bar.style.display = 'flex';
+            document.documentElement.style.setProperty('--bar-h', '30px');
+            const shown = list.length ? list : ['（尚無跑馬燈內容，點右側編輯）'];
+            // 內容重複，讓畫面可以無縫循環
+            let items = shown.slice();
+            while (items.length < 4) items = items.concat(shown);
+            const html = items.map(m => `<span>${escapeHtml(m)}</span>`).join('');
+            track.innerHTML = html + html;
+            track.style.animationDuration = (items.length * (MARQUEE_SPEED[speed] || 5)) + 's';
+        }
+
+        function escapeHtml(t) {
+            return String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function openMarqueeModal() {
+            const { msgs, speed } = getMarqueeData();
+            document.getElementById('marquee-input').value = msgs.join('\n');
+            document.getElementById('marquee-speed').value = speed;
+            document.getElementById('marqueeModal').style.display = 'flex';
+        }
+        function closeMarqueeModal() { document.getElementById('marqueeModal').style.display = 'none'; }
+
+        async function saveMarquee() {
+            const msgs = document.getElementById('marquee-input').value.split('\n').map(t => t.trim()).filter(Boolean);
+            const speed = document.getElementById('marquee-speed').value;
+            const { setDoc, doc } = window._firebase;
+            try {
+                await setDoc(doc(window._db, 'momoko_settings', 'site_marquee'), { msgs, speed, updatedAt: Date.now() });
+                window._marquee = { msgs, speed };
+                renderMarquee();
+                closeMarqueeModal();
+            } catch (e) {
+                alert('儲存失敗：' + e.message);
+            }
+        }
+
+        // ── 首頁輪播 ──
+        const DEFAULT_CAROUSEL = [
             "https://github.com/irenetong126-hash/test123/blob/main/IMG_0317.JPG?raw=true",
             "https://github.com/irenetong126-hash/test123/blob/main/IMG_0316.JPG?raw=true",
             "https://github.com/irenetong126-hash/test123/blob/main/IMG_0318.JPG?raw=true"
         ];
+        let carouselImgs = DEFAULT_CAROUSEL.slice();
+        let carouselIndex = 0;
+        let carouselTimer = null;
 
         function renderCarousel() {
             const track = document.getElementById('carousel-track');
-            if (!track) return;
-            const saved = localStorage.getItem('momoko_carousel');
-            if (saved) carouselImgs = JSON.parse(saved);
-            track.innerHTML = carouselImgs.map(src =>
-                `<img src="${src}" style="min-width:100%; height:100%; object-fit:cover;">`
-            ).join('');
-            // 更新點點數量
-            const dotsContainer = track.parentElement.querySelector('div[style*="bottom:10px"]');
-            if (dotsContainer) {
-                dotsContainer.innerHTML = carouselImgs.map((_, i) =>
-                    `<span id="dot-${i}" style="width:6px; height:6px; border-radius:50%; background:#fff; opacity:${i===0?'1':'0.4'}; display:inline-block;"></span>`
-                ).join('');
-            }
-            carouselIndex = 0;
+            const dots = document.getElementById('carousel-dots');
+            if (!track || !dots) return;
+            carouselImgs = (window._carouselImgs && window._carouselImgs.length) ? window._carouselImgs : DEFAULT_CAROUSEL.slice();
+            track.innerHTML = carouselImgs.map(src => `<img src="${src}" alt="">`).join('');
+            dots.innerHTML = carouselImgs.map((_, i) => `<span onclick="carouselGo(${i})"></span>`).join('');
+            const many = carouselImgs.length > 1;
+            dots.style.display = many ? 'flex' : 'none';
+            carouselGo(0);
         }
 
-        function carouselMove(dir) {
-            carouselIndex = (carouselIndex + dir + carouselImgs.length) % carouselImgs.length;
-            document.getElementById('carousel-track').style.transform = `translateX(-${carouselIndex * 100}%)`;
-            carouselImgs.forEach((_, i) => {
-                const dot = document.getElementById('dot-' + i);
-                if (dot) dot.style.opacity = i === carouselIndex ? '1' : '0.4';
-            });
+        function carouselGo(i) {
+            if (!carouselImgs.length) return;
+            carouselIndex = (i + carouselImgs.length) % carouselImgs.length;
+            const track = document.getElementById('carousel-track');
+            if (track) track.style.transform = `translateX(-${carouselIndex * 100}%)`;
+            document.querySelectorAll('#carousel-dots span').forEach((d, j) => d.classList.toggle('active', j === carouselIndex));
+            restartCarouselTimer();
         }
-        setInterval(() => carouselMove(1), 3000);
+
+        function carouselMove(dir) { carouselGo(carouselIndex + dir); }
+
+        function restartCarouselTimer() {
+            clearInterval(carouselTimer);
+            if (carouselImgs.length > 1) carouselTimer = setInterval(() => carouselMove(1), 4000);
+        }
+
+        // 手機左右滑動切換
+        (function enableCarouselSwipe() {
+            const box = document.getElementById('home-carousel');
+            if (!box) return;
+            let startX = null;
+            box.addEventListener('touchstart', e => { startX = e.touches[0].clientX; }, { passive: true });
+            box.addEventListener('touchend', e => {
+                if (startX === null) return;
+                const dx = e.changedTouches[0].clientX - startX;
+                if (Math.abs(dx) > 40) carouselMove(dx < 0 ? 1 : -1);
+                startX = null;
+            });
+        })();
+
+        const MAX_CAROUSEL = 5;
+        let carouselEdit = [];
+        let carouselUploading = false;
 
         function openCarouselModal() {
+            carouselEdit = carouselImgs.slice(0, MAX_CAROUSEL);
+            document.getElementById('c-upload-status').innerText = '';
+            document.getElementById('c-url-row').style.display = 'none';
+            renderCarouselThumbs();
             document.getElementById('carouselModal').style.display = 'flex';
-            carouselImgs.forEach((src, i) => {
-                const el = document.getElementById('c-img-' + i);
-                if (el) el.value = src;
-            });
         }
-        function closeCarouselModal() { document.getElementById('carouselModal').style.display = 'none'; }
-        function saveCarousel() {
-            const imgs = [];
-            for (let i = 0; i < 5; i++) {
-                const val = document.getElementById('c-img-' + i)?.value.trim();
-                if (val) imgs.push(val);
+        function closeCarouselModal() {
+            if (carouselUploading) return alert('照片還在上傳中，請稍等一下喔！');
+            document.getElementById('carouselModal').style.display = 'none';
+        }
+
+        function renderCarouselThumbs() {
+            const box = document.getElementById('c-thumbs');
+            if (!carouselEdit.length) { box.innerHTML = '<div class="img-thumbs-empty">還沒有照片</div>'; return; }
+            const last = carouselEdit.length - 1;
+            box.innerHTML = carouselEdit.map((src, i) => `
+                <div class="img-thumb">
+                    <img src="${escapeHtml(src)}" alt="">
+                    <span class="t-no">${i + 1}</span>
+                    <button type="button" class="t-btn t-del" title="移除" onclick="removeCImg(${i})">✕</button>
+                    <div class="t-move">
+                        <button type="button" onclick="moveCImg(${i}, -1)" ${i === 0 ? 'disabled' : ''}>‹</button>
+                        <button type="button" onclick="moveCImg(${i}, 1)" ${i === last ? 'disabled' : ''}>›</button>
+                    </div>
+                </div>`).join('');
+        }
+        function removeCImg(i) { carouselEdit.splice(i, 1); renderCarouselThumbs(); }
+        function moveCImg(i, dir) {
+            const j = i + dir;
+            if (j < 0 || j >= carouselEdit.length) return;
+            [carouselEdit[i], carouselEdit[j]] = [carouselEdit[j], carouselEdit[i]];
+            renderCarouselThumbs();
+        }
+        function toggleCUrl() {
+            const row = document.getElementById('c-url-row');
+            row.style.display = row.style.display === 'flex' ? 'none' : 'flex';
+            if (row.style.display === 'flex') document.getElementById('c-url-input').focus();
+        }
+        function addCUrl() {
+            const input = document.getElementById('c-url-input');
+            const urls = input.value.split(',').map(t => t.trim()).filter(Boolean);
+            if (!urls.length) return;
+            if (carouselEdit.length + urls.length > MAX_CAROUSEL) return alert(`輪播最多 ${MAX_CAROUSEL} 張喔！`);
+            carouselEdit.push(...urls);
+            input.value = '';
+            renderCarouselThumbs();
+        }
+        async function uploadCarouselImgs(input) {
+            const files = [...input.files];
+            input.value = '';
+            if (!files.length) return;
+            if (carouselEdit.length + files.length > MAX_CAROUSEL) return alert(`輪播最多 ${MAX_CAROUSEL} 張喔！目前還能加 ${MAX_CAROUSEL - carouselEdit.length} 張`);
+            const status = document.getElementById('c-upload-status');
+            carouselUploading = true;
+            try {
+                await uploadImagesToStorage(files, { prefix: 'carousel', statusEl: status, maxSide: 1800, onUrl: url => { carouselEdit.push(url); renderCarouselThumbs(); } });
+            } catch (e) {
+                console.error('輪播照片上傳失敗：', e);
+                status.innerText = '';
+                alert('照片上傳失敗：' + (e.message || e.code));
             }
-            if (imgs.length === 0) return alert('請至少填入一張圖片網址！');
-            carouselImgs = imgs;
-            localStorage.setItem('momoko_carousel', JSON.stringify(imgs));
-            renderCarousel();
-            closeCarouselModal();
+            carouselUploading = false;
+        }
+
+        async function saveCarousel() {
+            if (carouselUploading) return alert('照片還在上傳中，請稍等一下喔！');
+            const imgs = carouselEdit.slice(0, MAX_CAROUSEL);
+            if (imgs.length === 0) return alert('請至少放一張照片！');
+            const { setDoc, doc } = window._firebase;
+            try {
+                await setDoc(doc(window._db, "momoko_settings", "home_carousel"), { imgs, updatedAt: Date.now() });
+                window._carouselImgs = imgs;
+                renderCarousel();
+                closeCarouselModal();
+            } catch (e) {
+                alert('儲存失敗：' + e.message);
+            }
         }
 
         window.onload = function() {
             updateBadge();
             renderCarousel();
+            renderMarquee();
         };
     </script>
   <script type="module">
