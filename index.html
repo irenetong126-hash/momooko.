@@ -63,6 +63,11 @@
         if (typeof renderNewArrivals === 'function') renderNewArrivals();
     }, (err) => console.warn('本期新品讀取失敗：', err));
 
+    // 即時監聽商品頁固定說明
+    onSnapshot(doc(db, "momoko_settings", "product_notes"), (snap) => {
+        window._productNotes = snap.exists() ? snap.data() : null;
+    }, (err) => console.warn('商品頁說明讀取失敗：', err));
+
     // 即時監聽運費設定
     onSnapshot(doc(db, "momoko_settings", "site_shipping"), (snap) => {
         window._shipping = snap.exists() ? snap.data() : null;
@@ -294,6 +299,10 @@
         .ship-bar { height: 4px; background: #f0ebe5; border-radius: 2px; margin-top: 6px; overflow: hidden; }
         .ship-bar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
 
+        /* ── 商品頁固定說明 ── */
+        .fixed-notes { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+        .fixed-notes p { font-size: 13px; color: var(--muted); line-height: 1.9; margin-bottom: 6px; }
+
         /* ── 頁尾 ── */
         .site-footer { background: #fff; border-top: 1px solid var(--line); padding: 28px 20px 36px; display: flex; justify-content: center; align-items: center; }
         .site-footer a { font-size: 13px; color: var(--text); text-decoration: none; letter-spacing: 0.12em; padding: 0 22px; cursor: pointer; transition: color 0.2s; }
@@ -317,11 +326,14 @@
 
         /* ── 首頁 ── */
         .home-hero { text-align: center; padding: 56px 20px 40px; }
-        .home-hero .hero-logo { width: 150px; margin-bottom: 18px; }
+        .home-about .hero-logo { width: 130px; margin-bottom: 16px; }
+        .home-about h1 { font-size: 20px; font-weight: 500; letter-spacing: 0.25em; margin-bottom: 6px; }
+        .home-new { margin-top: 40px; }
         .home-hero h1 { font-size: 22px; font-weight: 500; letter-spacing: 0.25em; margin-bottom: 6px; }
-        .home-hero .tagline { font-size: 13px; color: var(--muted); letter-spacing: 0.2em; }
-        .home-hero .hero-desc { margin-top: 22px; font-size: 13px; color: var(--text); line-height: 2.1; }
-        .home-hero .hero-desc .divider { display: inline-block; width: 24px; height: 1px; background: var(--accent); vertical-align: middle; margin: 0 10px; }
+        .home-about { text-align: center; margin-top: 56px; padding: 44px 0 8px; border-top: 1px solid var(--line); }
+        .home-about .tagline { font-size: 13px; color: var(--muted); letter-spacing: 0.2em; }
+        .home-about .hero-desc { margin-top: 22px; font-size: 13px; color: var(--text); line-height: 2.1; }
+        .home-about .hero-desc .divider { display: inline-block; width: 24px; height: 1px; background: var(--accent); vertical-align: middle; margin: 0 10px; }
         .hero-notice { margin-top: 26px; font-size: 12px; color: var(--muted); line-height: 1.9; padding: 12px 22px; background: var(--accent-soft); border-radius: 999px; display: inline-block; }
         .hero-notice span { color: var(--accent); font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
         .hero-social { display: flex; justify-content: center; gap: 28px; margin-top: 22px; }
@@ -497,6 +509,21 @@
         </div>
     </div>
 
+    <!-- 商品頁說明 Modal（管理員） -->
+    <div id="notesModal" class="modal">
+        <div class="modal-content">
+            <h3 style="margin-bottom:6px;">商品頁說明</h3>
+            <p style="font-size:12px; color:#aaa; margin-bottom:16px;">會顯示在每件商品的描述下方，依分類各自顯示。一行一句。</p>
+            <div class="form-group"><label>🇯🇵 日本選物</label><textarea id="pnote-jp" rows="4"></textarea></div>
+            <div class="form-group"><label>二手衣</label><textarea id="pnote-used" rows="4"></textarea></div>
+            <div class="form-group"><label>🧶 勾來勾去</label><textarea id="pnote-hook" rows="4"></textarea></div>
+            <div style="display:flex; gap:10px; margin-top:14px;">
+                <button onclick="closeNotesModal()" class="btn-secondary">取消</button>
+                <button onclick="saveProductNotes()" class="btn-primary">儲存</button>
+            </div>
+        </div>
+    </div>
+
     <!-- 會員登入 Modal（與代購系統同一組帳號） -->
     <div id="loginModal" class="modal">
         <div class="modal-content" style="max-width:360px;">
@@ -611,6 +638,7 @@
             <div class="m-status" id="member-status">尚未登入會員</div>
             <a class="m-link" id="my-orders-link" style="display:none;" onclick="showSection('orders'); toggleNav(false);">我的訂單 →</a>
             <a class="m-link" id="ship-setting-link" style="display:none;" onclick="toggleNav(false); openShipModal();">⚙️ 運費設定</a>
+            <a class="m-link" id="notes-setting-link" style="display:none;" onclick="toggleNav(false); openNotesModal();">⚙️ 商品頁說明</a>
             <button id="member-btn" class="filled" onclick="memberAction()">會員登入</button>
         </div>
     </nav>
@@ -630,7 +658,23 @@
             </div>
 
             <!-- 品牌區 -->
-            <div class="home-hero">
+            <!-- 本期新品 -->
+            <div class="home-new">
+                <div class="section-head">
+                    <div>
+                        <div class="en">New Arrivals</div>
+                        <div class="zh">本期新品</div>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:14px;">
+                        <button class="new-edit-btn" id="new-edit-btn" onclick="openNewPicker()">✏️ 選擇新品</button>
+                        <div class="more" onclick="showSection('shop', '')">看全部商品 →</div>
+                    </div>
+                </div>
+                <div class="product-grid" id="new-arrivals-list"></div>
+            </div>
+
+            <!-- 品牌介紹與購買須知（放在本期新品下方） -->
+            <div class="home-about">
                 <img id="hero-logo" class="hero-logo" src="https://raw.githubusercontent.com/irenetong126-hash/test123/main/momoko_logo_%E9%80%8F%E6%98%8E.png" alt="ももコ logo">
                 <h1>ももコ・もも購</h1>
                 <p class="tagline">太多的東西・有時選物</p>
@@ -652,21 +696,6 @@
                     <a href="https://lin.ee/VE10qBb" target="_blank" aria-label="LINE"><i class="fa-brands fa-line"></i></a>
                     <a href="https://line.me/ti/g2/0IFXHEWfn9AoVkBSLmiRBBYi1N1hHcOhUH_S-A?utm_source=invitation&utm_medium=link_copy&utm_campaign=default" target="_blank" aria-label="LINE 社群"><i class="fa-solid fa-users"></i></a>
                 </div>
-            </div>
-
-            <!-- 本期新品 -->
-            <div class="home-new">
-                <div class="section-head">
-                    <div>
-                        <div class="en">New Arrivals</div>
-                        <div class="zh">本期新品</div>
-                    </div>
-                    <div style="display:flex; align-items:center; gap:14px;">
-                        <button class="new-edit-btn" id="new-edit-btn" onclick="openNewPicker()">✏️ 選擇新品</button>
-                        <div class="more" onclick="showSection('shop', '')">看全部商品 →</div>
-                    </div>
-                </div>
-                <div class="product-grid" id="new-arrivals-list"></div>
             </div>
         </section>
 
@@ -819,6 +848,8 @@
             if (ordersLink) ordersLink.style.display = member ? 'block' : 'none';
             const shipLink = document.getElementById('ship-setting-link');
             if (shipLink) shipLink.style.display = isAdmin ? 'block' : 'none';
+            const notesLink = document.getElementById('notes-setting-link');
+            if (notesLink) notesLink.style.display = isAdmin ? 'block' : 'none';
             if (member) {
                 status.innerHTML = `已登入<br><strong>${member.memberId}${member.name ? '　' + member.name : ''}</strong>${isAdmin ? '<br>（管理員）' : ''}`;
                 btn.innerText = '登出';
@@ -1430,6 +1461,56 @@
             input.value = val;
         }
 
+        // 商品頁固定說明：依分類顯示（管理員可在「⚙️ 商品頁說明」修改，存在 momoko_settings/product_notes）
+        const NOTE_GROUPS = [
+            { key: 'jp',   label: '🇯🇵 日本選物', match: c => c.includes('🇯🇵') },
+            { key: 'used', label: '二手衣',       match: c => c.includes('二手衣') },
+            { key: 'hook', label: '🧶 勾來勾去',   match: c => c.includes('勾來勾去') }
+        ];
+        const DEFAULT_PRODUCT_NOTES = {
+            jp: [
+                '- 收單後，商品約需等候7-20個工作天以上，若遇到品牌延後發貨，或是國定假日，則需等候更長時間！請大家自行斟酌考慮～',
+                '- 代購商品不適用於七日鑑賞期，尺寸不合/色差/線頭等個人因素和小瑕疵恕無提供退換'
+            ],
+            used: [
+                '- 二手衣物皆有使用痕跡，購買前請詳閱照片與商品說明',
+                '- 每件皆為單一現貨，售出後恕不退換，完美主義者請斟酌考慮～'
+            ],
+            hook: [
+                '- 全手工製作，每件商品可能會有微小差異',
+                '- 製作時間約7-14個工作天，不接急單喔！'
+            ]
+        };
+        function getProductNotes(p) {
+            const group = NOTE_GROUPS.find(g => g.match(p.cat || ''));
+            if (!group) return [];
+            const saved = window._productNotes && window._productNotes[group.key];
+            return Array.isArray(saved) ? saved : DEFAULT_PRODUCT_NOTES[group.key];
+        }
+
+        function openNotesModal() {
+            NOTE_GROUPS.forEach(g => {
+                const saved = window._productNotes && window._productNotes[g.key];
+                document.getElementById('pnote-' + g.key).value = (Array.isArray(saved) ? saved : DEFAULT_PRODUCT_NOTES[g.key]).join('\n');
+            });
+            document.getElementById('notesModal').style.display = 'flex';
+        }
+        function closeNotesModal() { document.getElementById('notesModal').style.display = 'none'; }
+        async function saveProductNotes() {
+            const data = {};
+            NOTE_GROUPS.forEach(g => {
+                data[g.key] = document.getElementById('pnote-' + g.key).value.split('\n').map(t => t.trim()).filter(Boolean);
+            });
+            const { setDoc, doc } = window._firebase;
+            try {
+                await setDoc(doc(window._db, 'momoko_settings', 'product_notes'), { ...data, updatedAt: Date.now() });
+                window._productNotes = data;
+                closeNotesModal();
+            } catch (e) {
+                alert('儲存失敗：' + e.message);
+            }
+        }
+
         // 詳情頁面
         function showDetail(id) {
             const p = (window._products || []).find(i => i.id === id);
@@ -1477,6 +1558,7 @@
                         
                         <button class="btn-primary" onclick="addToCart('${p.id}')">加入購物車</button>
                         <div style="margin-top:30px; color:#666; font-size:14px; white-space:pre-line; line-height:1.8;">${p.desc || ""}</div>
+                        ${getProductNotes(p).length ? `<div class="fixed-notes">${getProductNotes(p).map(t => `<p>${escapeHtml(t)}</p>`).join('')}</div>` : ''}
                     </div>
                 </div>
             `;
