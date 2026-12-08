@@ -1523,6 +1523,7 @@ input[type=file]{display:none;}
       <div class="atab active" onclick="switchATab(this,'prods')">🛍 商品</div>
       <div class="atab" onclick="switchATab(this,'cats')">🗂 分類</div>
       <div class="atab" onclick="switchATab(this,'orders')">📋 訂單</div>
+      <div class="atab" onclick="switchATab(this,'shop')">🏪 官網</div>
       <div class="atab" onclick="switchATab(this,'manual')">✏️ 代客</div>
       <div class="atab" onclick="switchATab(this,'members')">👤 會員</div>
       <div class="atab" onclick="switchATab(this,'bill')">🧾 帳單</div>
@@ -1627,6 +1628,31 @@ input[type=file]{display:none;}
         <input class="finput" id="order-filter-member" placeholder="🔍 搜尋會員編號或商品名稱…" oninput="renderAdminOrders()" style="flex:1;margin-bottom:0;">
       </div>
       <div id="admin-orders-list"></div>
+    </div>
+
+    <!-- 官網訂單（ももコ官網結帳寫入 shop_orders） -->
+    <div class="apanel" id="apanel-shop">
+      <div class="admin-stats" id="shop-order-stats"></div>
+      <div class="admin-sec-hd">
+        <div class="admin-sec-title">🏪 官網訂單</div>
+        <button onclick="loadShopOrders()" style="font-size:11px;padding:5px 10px;background:#f0f9ff;border:1.5px solid #bae6fd;border-radius:8px;color:#0369a1;font-weight:700;">🔄 重新整理</button>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+        <select class="fsel" id="shop-filter-status" onchange="renderShopOrders()" style="flex:1;margin-bottom:0;">
+          <option value="">全部狀態</option>
+          <option value="待確認">待確認</option>
+          <option value="已確認">已確認</option>
+          <option value="已寄出">已寄出</option>
+          <option value="已取消">已取消</option>
+        </select>
+        <select class="fsel" id="shop-filter-pay" onchange="renderShopOrders()" style="flex:1;margin-bottom:0;">
+          <option value="">全部付款狀態</option>
+          <option value="未付款">⏳ 未付款</option>
+          <option value="已付款">✅ 已付款</option>
+        </select>
+      </div>
+      <input class="finput" id="shop-filter-kw" placeholder="🔍 搜尋會員編號、姓名或商品…" oninput="renderShopOrders()">
+      <div id="shop-orders-list"></div>
     </div>
 
     <!-- 會員管理 -->
@@ -2890,6 +2916,7 @@ function switchATab(el,id){
     });
   }
   if(id==='summary') renderSummary();
+  if(id==='shop'&&window.loadShopOrders){ loadShopOrders(); }
   if(id==='trip'&&window.loadTrip){ loadTrip(); if(window.loadFutureTrips) loadFutureTrips(); }
 }
 function openAdmin(){
@@ -4860,6 +4887,114 @@ try{if(window.loadFutureTrips)loadFutureTrips();}catch(e){}
 try{renderMyOrders();}catch(e){console.error('renderMyOrders',e);}
 try{renderMyProgress();}catch(e){console.error('renderMyProgress',e);}
 try{updMemberCount();}catch(e){console.error('updMemberCount',e);}
+</script>
+<script>
+/* ── 官網訂單（shop_orders，由 ももコ 官網結帳寫入） ── */
+window.SHOP_ORDERS = [];
+const SHOP_STATUS = ['待確認','已確認','已寄出','已取消'];
+
+window.loadShopOrders = async function(){
+  const el = document.getElementById('shop-orders-list');
+  if(el) el.innerHTML = '<p style="color:var(--muted);font-size:12px;text-align:center;padding:20px 0;">載入中…</p>';
+  try{
+    const { collection, getDocs } = window._fbFns;
+    const snap = await getDocs(collection(window._db,'shop_orders'));
+    window.SHOP_ORDERS = snap.docs.map(d=>({ fbId:d.id, ...d.data() }))
+      .sort((a,b)=>(b.createdAt?.toMillis?.()||0)-(a.createdAt?.toMillis?.()||0));
+    renderShopOrders();
+  }catch(e){
+    console.error('loadShopOrders error:', e);
+    if(el) el.innerHTML = '<p style="color:#ef4444;font-size:12px;text-align:center;padding:20px 0;">讀取失敗：'+(e.message||e.code)+'</p>';
+  }
+};
+
+window.renderShopOrders = function(){
+  const el = document.getElementById('shop-orders-list');
+  if(!el) return;
+  const all = window.SHOP_ORDERS||[];
+  const fStatus = document.getElementById('shop-filter-status')?.value||'';
+  const fPay = document.getElementById('shop-filter-pay')?.value||'';
+  const kw = (document.getElementById('shop-filter-kw')?.value||'').trim().toLowerCase();
+
+  // 統計
+  const active = all.filter(o=>o.status!=='已取消');
+  const unpaid = active.filter(o=>o.payStatus!=='已付款').reduce((s,o)=>s+(o.total||0),0);
+  const toShip = active.filter(o=>o.status!=='已寄出').length;
+  const stats = document.getElementById('shop-order-stats');
+  if(stats) stats.innerHTML = `
+    <div class="astat"><div class="astat-num">${active.length}</div><div class="astat-label">官網訂單</div></div>
+    <div class="astat"><div class="astat-num" style="color:var(--ora);">${toShip}</div><div class="astat-label">待出貨</div></div>
+    <div class="astat"><div class="astat-num" style="color:#ef4444;font-size:14px;">NT$${unpaid.toLocaleString()}</div><div class="astat-label">未收金額</div></div>`;
+
+  let list = all;
+  if(fStatus) list = list.filter(o=>(o.status||'待確認')===fStatus);
+  if(fPay) list = list.filter(o=>(o.payStatus||'未付款')===fPay);
+  if(kw) list = list.filter(o=>
+    String(o.memberId||'').toLowerCase().includes(kw) ||
+    String(o.memberName||'').toLowerCase().includes(kw) ||
+    (o.items||[]).some(i=>String(i.name||'').toLowerCase().includes(kw)));
+  if(!list.length){ el.innerHTML='<div class="empty"><div class="empty-icon">🏪</div><p>沒有符合的官網訂單</p></div>'; return; }
+
+  const LOGO='https://raw.githubusercontent.com/irenetong126-hash/test123/main/momoko_logo%EF%BC%BF%E7%99%BD%E8%83%8C%E6%99%AF.jpg';
+  el.innerHTML = list.map(o=>{
+    const date = o.createdAt?.toDate?.()?.toLocaleString('zh-TW',{hour12:false})||'';
+    const paid = o.payStatus==='已付款';
+    const itemsHtml = (o.items||[]).map(i=>`
+      <div class="aoi">
+        <div class="aoi-img"><img src="${i.img||LOGO}" onerror="this.src='${LOGO}'"></div>
+        <div class="aoi-name">${i.name}${(i.color||i.size)?` <span style="font-size:10px;color:var(--muted);">(${[i.color,i.size].filter(Boolean).join(' / ')})</span>`:''}</div>
+        <div class="aoi-qty">×${i.qty}</div>
+        <div class="aoi-price">NT$${(i.price||0).toLocaleString()}</div>
+      </div>`).join('');
+    return `<div class="aorder" style="${o.status==='已取消'?'opacity:.55;':''}">
+      <div class="aorder-hd">
+        <div>
+          <div class="aorder-user">👤 ${o.memberId||''}　${o.memberName||''}</div>
+          <div class="aorder-id">${o.orderNo||o.fbId.slice(-6)}｜${date}</div>
+          <div class="aorder-id">📞 ${o.phone||'-'}｜💬 ${o.contactId||o.lineNick||'-'}｜✉️ ${o.email||'-'}</div>
+          <div class="aorder-id">🏪 7-11 ${o.storeName||'-'}（${o.storeId||'-'}）</div>
+        </div>
+        <span class="ostatus" style="font-size:10px;padding:3px 8px;flex-shrink:0;background:#f5ede5;color:#7a5c3a;">${o.status||'待確認'}</span>
+      </div>
+      <div class="aorder-items">${itemsHtml}</div>
+      <div class="aorder-ft" style="flex-wrap:wrap;gap:8px;">
+        <span class="aorder-total">商品 NT$${(o.subtotal||0).toLocaleString()}＋運費 ${o.shipping||0}　合計 <strong>NT$${(o.total||0).toLocaleString()}</strong></span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <select onchange="updateShopOrder('${o.fbId}','status',this.value)" style="padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;border:1.5px solid var(--border);background:#fff;">
+            ${SHOP_STATUS.map(st=>`<option value="${st}" ${(o.status||'待確認')===st?'selected':''}>${st}</option>`).join('')}
+          </select>
+          <select onchange="updateShopOrder('${o.fbId}','payStatus',this.value)" style="padding:4px 8px;font-size:11px;font-weight:700;border-radius:8px;border:1.5px solid ${paid?'#22c55e':'#f59e0b'};background:${paid?'#f0fdf4':'#fffbeb'};color:${paid?'#16a34a':'#d97706'};">
+            <option value="未付款" ${!paid?'selected':''}>⏳ 未付款</option>
+            <option value="已付款" ${paid?'selected':''}>✅ 已付款</option>
+          </select>
+          <button onclick="deleteShopOrder('${o.fbId}')" style="padding:4px 10px;background:#fef2f2;color:#ef4444;border-radius:6px;font-size:11px;font-weight:700;border:1.5px solid #fecaca;">🗑</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+};
+
+window.updateShopOrder = async function(fbId, field, value){
+  try{
+    const { doc, updateDoc } = window._fbFns;
+    await updateDoc(doc(window._db,'shop_orders',fbId), { [field]: value });
+    const o = (window.SHOP_ORDERS||[]).find(x=>x.fbId===fbId);
+    if(o) o[field] = value;
+    renderShopOrders();
+    showToast('✅ 已更新：'+value);
+  }catch(e){ showToast('❌ 更新失敗'); console.error(e); }
+};
+
+window.deleteShopOrder = async function(fbId){
+  if(!confirm('確定刪除這筆官網訂單？此操作無法復原')) return;
+  try{
+    const { doc, deleteDoc } = window._fbFns;
+    await deleteDoc(doc(window._db,'shop_orders',fbId));
+    window.SHOP_ORDERS = (window.SHOP_ORDERS||[]).filter(x=>x.fbId!==fbId);
+    renderShopOrders();
+    showToast('🗑 已刪除');
+  }catch(e){ showToast('❌ 刪除失敗：'+e.message); console.error(e); }
+};
 </script>
 </body>
 </html>
